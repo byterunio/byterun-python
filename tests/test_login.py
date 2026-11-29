@@ -188,6 +188,28 @@ def test_already_logged_in_makes_no_device_calls(harness):
     assert "already logged in" in text and "starter" in text and "2027-01-01" in text and "--force" in text
 
 
+def test_shows_the_organization_name_when_the_server_sends_one(harness):
+    script(harness, json_response(200, {**ISSUED_BODY, "organization_name": "Acme"}))
+    assert run(harness) == 0
+    assert "organization Acme)" in harness.console.text
+    assert "org-1" not in harness.console.text
+    assert store.load().organization_name == "Acme"
+
+
+@pytest.mark.parametrize("name", [None, "", 7])
+def test_falls_back_to_the_organization_id_without_a_usable_name(harness, name):
+    script(harness, json_response(200, {**ISSUED_BODY, "organization_name": name}))
+    assert run(harness) == 0
+    assert "organization org-1)" in harness.console.text
+
+
+def test_already_logged_in_shows_the_stored_organization_name(harness):
+    existing(organization_name="Acme")
+    harness.api.routes[RESOLVE] = json_response(200, {"id": "p-old", "name": "starter", "status": "READY"})
+    assert run(harness) == 0
+    assert "logged in as Acme/starter" in harness.console.text
+
+
 @pytest.mark.parametrize("reason", ["API_KEY_REVOKED", "API_KEY_EXPIRED", "INVALID_API_KEY"])
 def test_a_dead_key_triggers_a_fresh_login(harness, reason):
     existing()
