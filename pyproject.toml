@@ -24,7 +24,10 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
 ]
-dependencies = []
+dependencies = ["httpx>=0.27,<1"]
+
+[project.scripts]
+byterun = "byterun.cli:run"
 
 [project.urls]
 Homepage = "https://byterun.io/"

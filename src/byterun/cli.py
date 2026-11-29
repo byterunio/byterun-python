@@ -1,0 +1,51 @@
+"""The `byterun` command: login, logout. Exit codes: 0 ok, 1 failure, 2 usage, 130 Ctrl+C."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+import byterun
+from byterun import _login
+from byterun._runtime import Runtime
+from byterun.errors import ByteRunError
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="byterun", description="Command line for ByteRun (https://byterun.io/).")
+    parser.add_argument("--version", action="version", version=f"byterun {byterun.__version__}")
+    commands = parser.add_subparsers(dest="command", metavar="<command>")
+
+    login = commands.add_parser("login", help="log in through your browser and save a key for this machine")
+    login.add_argument("--no-browser", action="store_true", help="only print the URL and code")
+    login.add_argument("--force", action="store_true", help="log in again even if already logged in")
+
+    logout = commands.add_parser("logout", help="revoke this machine's key and delete the saved credentials")
+    logout.add_argument("--local-only", action="store_true", help="only delete the file; the key stays valid")
+    return parser
+
+
+def main(argv: list[str] | None = None, runtime: Runtime | None = None) -> int:
+    runtime = runtime or Runtime()
+    parser = _parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as stop:
+        return stop.code if isinstance(stop.code, int) else 2
+    if args.command is None:
+        parser.print_usage(runtime.stderr)
+        return 2
+    try:
+        if args.command == "login":
+            return _login.login(runtime, force=args.force, open_browser=not args.no_browser)
+        return _login.logout(runtime, local_only=args.local_only)
+    except ByteRunError as error:
+        runtime.warn(f"error: {error}")
+        return _login.EXIT_FAILED
+    except KeyboardInterrupt:
+        runtime.warn("interrupted")
+        return _login.EXIT_INTERRUPTED
+
+
+def run() -> None:
+    sys.exit(main())

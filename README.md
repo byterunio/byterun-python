@@ -41,6 +41,32 @@ python -c "import byterun; print(byterun.__version__)"
 The package currently exposes only `byterun.__version__`. API documentation and usage examples
 will appear here once the client is released.
 
+## Logging in from the command line
+
+```bash
+pip install byterun
+byterun login     # opens your browser; approve the request, and a key is saved on this machine
+byterun logout    # revokes this machine's key and deletes the saved credentials
+```
+
+`byterun login` prints a short code and a link, opens the link in your browser and waits. Check
+that the code on the page matches the one in your terminal before you approve, and only approve a
+login you started. Each machine gets its own key (limited to your starter project, 90 days), so
+revoking one never affects another. You can see and revoke keys in Settings on byterun.io.
+
+- `--no-browser` only prints the link, for SSH and headless machines: open it on any device.
+- `--force` logs in again even if this machine is already logged in. The new key is saved first,
+  then the old one is revoked.
+- `byterun logout --local-only` only deletes the local file; the key stays valid until revoked.
+- Exit codes: `0` success, `1` failure (denied, expired, network), `2` usage error, `130` Ctrl+C.
+
+The key is stored in `~/.config/byterun/credentials.json` (or under `$XDG_CONFIG_HOME`), a `0600`
+file in a `0700` directory, and is never printed. The SDK talks to `https://api.byterun.io`; set
+`BYTERUN_API_URL` only to point at another deployment. A key is accepted on the API host only.
+
+> A key lets code run in your project's container with that project's privileges. ByteRun is not a
+> sandbox for untrusted code: treat the key like a password.
+
 ## Naming
 
 | Where                  | Name             |
