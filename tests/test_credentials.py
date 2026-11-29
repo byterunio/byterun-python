@@ -49,6 +49,22 @@ def test_save_writes_private_file_in_private_dir_and_round_trips():
     assert store.load() == credential()
 
 
+def test_organization_name_round_trips_and_falls_back_to_the_id():
+    store.save(credential(organization_name="Acme"))
+    assert store.load().organization_label == "Acme"
+    store.save(credential())
+    assert store.load().organization_label == "o-1"
+
+
+def test_a_file_written_before_organization_name_existed_still_loads():
+    store.save(credential())
+    path = credentials_path()
+    data = json.loads(path.read_text())
+    del data["organization_name"]
+    path.write_text(json.dumps(data))
+    assert store.load().organization_name == ""
+
+
 def test_save_replaces_the_old_credential():
     store.save(credential())
     store.save(credential(key_id="k-2"))

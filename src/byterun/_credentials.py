@@ -28,6 +28,12 @@ class Credential:
     project_name: str
     organization_id: str
     scopes: list
+    organization_name: str = ""  # display only; empty when the server did not send one
+
+    @property
+    def organization_label(self) -> str:
+        """What to show for the organization: its name, or the id when there is no name."""
+        return self.organization_name or self.organization_id
 
     @property
     def key_prefix(self) -> str:
@@ -57,13 +63,16 @@ def load() -> Credential | None:
     if not isinstance(data, dict) or data.get("version") != _VERSION:
         raise _fail(path, "has an unsupported format")
     try:
-        values = {f.name: data[f.name] for f in fields(Credential)}
+        values = {f.name: data[f.name] for f in fields(Credential) if f.name != "organization_name"}
     except KeyError as missing:
         raise _fail(path, f"is missing {missing.args[0]!r}") from None
     text_fields_ok = all(isinstance(v, str) for name, v in values.items() if name != "scopes")
     if not text_fields_ok or not isinstance(values["scopes"], list):
         raise _fail(path, "has fields of the wrong type")
-    return Credential(**values)
+    name = data.get("organization_name", "")
+    if not isinstance(name, str):
+        raise _fail(path, "has fields of the wrong type")
+    return Credential(organization_name=name, **values)
 
 
 def save(credential: Credential) -> None:

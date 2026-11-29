@@ -151,7 +151,10 @@ def _credential_from(issued: dict, base_url: str) -> store.Credential:
         raise _unexpected(f"the issued key has no {missing.args[0]}") from None
     if not all(isinstance(v, str) and v for v in text.values()) or not isinstance(scopes, list):
         raise _unexpected("the issued key is malformed")
-    return store.Credential(api_url=base_url, scopes=scopes, **text)
+    name = issued.get("organization_name")  # optional: servers before this field omit it, and it can be null
+    return store.Credential(
+        api_url=base_url, scopes=scopes, organization_name=name if isinstance(name, str) else "", **text
+    )
 
 
 # ---------------------------------------------------------------- revoke
@@ -183,7 +186,7 @@ def _already_logged_in(runtime: Runtime, current: store.Credential) -> bool:
         api.close()
     if response.status_code == 200:
         runtime.say(
-            f"You are already logged in as {current.organization_id}/{current.project_name}, key expires "
+            f"You are already logged in as {current.organization_label}/{current.project_name}, key expires "
             f"{current.expires_at[:10]}; use --force to log in again."
         )
         return True
@@ -220,7 +223,7 @@ def login(runtime: Runtime, *, force: bool = False, open_browser: bool = True) -
         api.close()
 
     runtime.say(
-        f"Logged in. Project {credential.project_name} (organization {credential.organization_id}); "
+        f"Logged in. Project {credential.project_name} (organization {credential.organization_label}); "
         f"key expires {credential.expires_at[:10]}."
     )
     if force and current is not None and current.key_id != credential.key_id:
