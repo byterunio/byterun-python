@@ -46,6 +46,12 @@ class InvalidCredentialsError(ConfigurationError):
     code = "MALFORMED_API_KEY"
 
 
+class InvalidSourceFileError(ConfigurationError):
+    """exec_file was given something that is not a readable UTF-8 .py file. Raised before any request."""
+
+    code = "INVALID_SOURCE_FILE"
+
+
 class CredentialStoreError(ConfigurationError):
     """The credentials file is corrupt, insecure, unreadable or cannot be written."""
 

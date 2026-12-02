@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 import httpx
@@ -18,6 +20,7 @@ from byterun.errors import (
     ExecutionBusyError,
     ExecutionOutcomeUnknownError,
     InvalidRequestError,
+    InvalidSourceFileError,
     NotFoundError,
     PermissionDeniedError,
     PlanLimitExceededError,
@@ -36,6 +39,7 @@ _PROJECT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 _EXEC_GRACE_SECONDS = 30.0  # the server stops a run at its timeout, then interrupts; leave room before giving up on the answer
 _SAFE_ATTEMPTS = 3
 _POLL_START, _POLL_MAX = 2.0, 10.0
+_MAX_SOURCE_BYTES = 16 * 1024 * 1024  # exec_file reads the whole file into memory; the server's own limit is far lower
 
 # What the backend calls a state, and what the SDK calls it. Anything else is passed through unchanged.
 _STATUS_NAMES = {"PROVISIONING": "STARTING", "RUNNING": "READY"}
@@ -333,9 +337,43 @@ class Project:
             raise error
         raise AssertionError("unreachable")  # pragma: no cover
 
+    def exec_file(self, path: str | os.PathLike[str], *, timeout: float = 60, auto_start: bool = True,
+                  start_timeout: float = 300, on_status: Callable[[str], None] | None = None) -> ExecResult:
+        """Run one local ``.py`` file's text exactly as ``exec(text)`` would.
+
+        Nothing else is uploaded: no imports, no neighbouring files, no directory, and the path is not sent.
+        Whatever the file imports or opens must already exist in the project. The path is read as given, relative
+        to the current directory, so never pass a path an AI model chose without checking it first.
+        Local problems raise before any request is made and before the project is started.
+        """
+        code = _read_source(path)
+        return self.exec(code, timeout=timeout, auto_start=auto_start, start_timeout=start_timeout, on_status=on_status)
+
     def _submit(self, code: str, timeout: float) -> httpx.Response:
         return self._client._send("POST", f"/api/projects/{self.id}/exec", json={"code": code, "timeoutSeconds": timeout},
                                   safe=False, timeout=timeout + _EXEC_GRACE_SECONDS, executing=True)
+
+
+def _read_source(path: str | os.PathLike[str]) -> str:
+    """The text of a local .py file, read once. Raises FileNotFoundError, IsADirectoryError or InvalidSourceFileError."""
+    if not isinstance(path, (str, os.PathLike)):
+        raise TypeError("path must be a string or a path")
+    file = Path(path)
+    if file.is_dir():
+        raise IsADirectoryError(f"{file} is a directory, not a .py file")
+    if file.suffix.lower() != ".py":
+        raise InvalidSourceFileError("exec_file runs .py files; use exec() to run arbitrary text")
+    too_big = InvalidSourceFileError(f"the file is larger than {_MAX_SOURCE_BYTES // (1024 * 1024)} MiB")
+    if file.stat().st_size > _MAX_SOURCE_BYTES:
+        raise too_big
+    with file.open("rb") as handle:
+        data = handle.read(_MAX_SOURCE_BYTES + 1)  # one read: what is sent is what ran, even if the file grows meanwhile
+    if len(data) > _MAX_SOURCE_BYTES:
+        raise too_big
+    try:
+        return data.decode("utf-8-sig")  # a UTF-8 byte order mark is dropped
+    except UnicodeDecodeError:
+        raise InvalidSourceFileError("the file is not valid UTF-8") from None
 
 
 def _result(response: httpx.Response) -> ExecResult:
