@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -70,6 +71,7 @@ class ExecResult:
     outputs: list[Output]
     error: ExecError | None
     execution_id: str
+    request_id: str | None
     execution_count: int | None
     duration_ms: int | None
     truncation: dict[str, Any]
@@ -79,6 +81,14 @@ class ExecResult:
     @property
     def ok(self) -> bool:
         return self.status == "COMPLETED"
+
+
+_REQUEST_ID_KEY = "byterun_request_id"
+
+
+def _request_id_of(response: httpx.Response) -> str | None:
+    """The id this SDK sent with the request that got this response (falling back to what the server echoed)."""
+    return response.extensions.get(_REQUEST_ID_KEY) or response.headers.get("X-Request-Id")
 
 
 def _json(response: httpx.Response) -> Any:
@@ -96,7 +106,7 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
     raw = body.get("error") if isinstance(body.get("error"), str) else None
     code = (raw or "").upper()
     message = body.get("message") if isinstance(body.get("message"), str) and body.get("message") else f"ByteRun answered {status}"
-    request_id = response.headers.get("X-Request-Id")
+    request_id = _request_id_of(response)
     common = {"status_code": status, "request_id": request_id}
     wait = _retry_seconds(response, body)
 
@@ -199,10 +209,12 @@ class ByteRun:
         attempts = _SAFE_ATTEMPTS if safe else 1
         for attempt in range(1, attempts + 1):
             last = attempt == attempts
+            request_id = str(uuid.uuid4())  # a fresh id for every attempt; correlation only, never an idempotency key
             try:
-                response = self._api.send(method, path, json=json, key=self._key, timeout=timeout)
-            except ConnectionFailedError:
+                response = self._api.send(method, path, json=json, key=self._key, timeout=timeout, request_id=request_id)
+            except ConnectionFailedError as failed:
                 if last:
+                    failed.request_id = request_id
                     raise
                 self._runtime.sleep(1.0 * attempt)
                 continue
@@ -210,10 +222,18 @@ class ByteRun:
                 if not safe or last:
                     if executing:
                         raise ExecutionOutcomeUnknownError(
-                            "no answer came back; the code may or may not have run", reason=lost.reason) from None
-                    raise ServiceError(f"no answer from ByteRun ({lost.reason})") from None
+                            "no answer came back; the code may or may not have run", reason=lost.reason,
+                            request_id=request_id) from None
+                    raise ServiceError(f"no answer from ByteRun ({lost.reason})", request_id=request_id) from None
                 self._runtime.sleep(1.0 * attempt)
                 continue
+            response.extensions[_REQUEST_ID_KEY] = request_id
+            echoed = response.headers.get("X-Request-Id")
+            if executing and echoed is not None and echoed != request_id:
+                # Someone else's answer (a proxy, a mixed-up connection): never read it as this run's result.
+                raise ExecutionOutcomeUnknownError(
+                    "the answer was for a different request; the code may or may not have run", reason="bad_response",
+                    status_code=response.status_code, request_id=request_id)
             if safe and not last and (response.status_code in (429, 502, 503, 504)):
                 self._runtime.sleep(retry_after(response, 1.0 * attempt) if "Retry-After" in response.headers else 1.0 * attempt)
                 continue
@@ -380,7 +400,7 @@ def _result(response: httpx.Response) -> ExecResult:
     data = _json(response)
     if not isinstance(data, dict) or not isinstance(data.get("status"), str):
         raise ExecutionOutcomeUnknownError("ByteRun answered 200 with a body that is not a result", reason="bad_response",
-                                           status_code=response.status_code)
+                                           status_code=response.status_code, request_id=_request_id_of(response))
     error = data.get("error")
     outputs = [Output(str(o.get("kind", "")), dict(o.get("mime") or {}), bool(o.get("truncated")))
                for o in data.get("outputs") or [] if isinstance(o, dict)]
@@ -392,6 +412,7 @@ def _result(response: httpx.Response) -> ExecResult:
         error=ExecError(str(error.get("code", "")), str(error.get("name", "")), str(error.get("value", "")),
                         [str(line) for line in error.get("traceback") or []]) if isinstance(error, dict) else None,
         execution_id=str(data.get("executionId") or ""),
+        request_id=_request_id_of(response),
         execution_count=data.get("executionCount") if isinstance(data.get("executionCount"), int) else None,
         duration_ms=data.get("durationMs") if isinstance(data.get("durationMs"), int) else None,
         truncation=dict(data.get("truncation") or {}),
