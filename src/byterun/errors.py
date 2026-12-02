@@ -1,4 +1,10 @@
-"""Exceptions raised by the SDK and the CLI. Messages never contain a key or a device code."""
+"""Exceptions raised by the SDK and the CLI. Messages never contain a key, a device code or your code.
+
+"Did my code run?" is answered by the type: ExecutionBusyError, RateLimitedError, AuthenticationError,
+PermissionDeniedError, NotFoundError, PlanLimitExceededError, InvalidRequestError, ProjectError,
+ConnectionFailedError and ConfigurationError all mean no. ExecutionOutcomeUnknownError means we do not
+know. An ExecResult means it ran.
+"""
 
 from __future__ import annotations
 
@@ -8,29 +14,155 @@ class ByteRunError(Exception):
 
     code = "BYTERUN_ERROR"
 
+    def __init__(self, message: str = "", *, code: str | None = None, status_code: int | None = None,
+                 request_id: str | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        if code is not None:
+            self.code = code
+        self.status_code = status_code
+        self.request_id = request_id
 
-class InvalidConfigError(ByteRunError, ValueError):
+
+class ConfigurationError(ByteRunError):
+    """Something on this machine is wrong; nothing was sent."""
+
+    code = "CONFIGURATION_ERROR"
+
+
+class InvalidConfigError(ConfigurationError, ValueError):
     code = "INVALID_CONFIG"
 
 
-class CredentialStoreError(ByteRunError):
+class MissingCredentialsError(ConfigurationError):
+    """No key was given, none is in the environment and there is no saved login."""
+
+    code = "NO_CREDENTIALS"
+
+
+class InvalidCredentialsError(ConfigurationError):
+    """The key does not look like a ByteRun key. The value is never echoed."""
+
+    code = "MALFORMED_API_KEY"
+
+
+class CredentialStoreError(ConfigurationError):
     """The credentials file is corrupt, insecure, unreadable or cannot be written."""
 
     code = "CREDENTIAL_FILE_ERROR"
 
 
-class NotLoggedInError(ByteRunError):
-    """No key was given, none is in the environment and there is no saved login."""
-
-    code = "NOT_LOGGED_IN"
-
-
 class ConnectionFailedError(ByteRunError):
+    """The request was not sent (DNS, refused, TLS): safe to try again."""
+
     code = "CONNECTION_FAILED"
 
 
+class AuthenticationError(ByteRunError):
+    code = "UNAUTHENTICATED"
+
+    def __init__(self, message: str = "", *, reason: str | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.reason = reason
+
+
+class PermissionDeniedError(ByteRunError):
+    code = "FORBIDDEN"
+
+    def __init__(self, message: str = "", *, missing_scope: str | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.missing_scope = missing_scope
+
+
+class NotFoundError(ByteRunError):
+    """Also what another organization's project looks like."""
+
+    code = "NOT_FOUND"
+
+
+class AmbiguousProjectError(ByteRunError):
+    code = "AMBIGUOUS_PROJECT"
+
+
+class PlanLimitExceededError(ByteRunError):
+    code = "PLAN_LIMIT_EXCEEDED"
+
+    def __init__(self, message: str = "", *, reason: str | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.reason = reason
+
+
 class RateLimitedError(ByteRunError):
+    """Too many requests; the code did not run."""
+
     code = "RATE_LIMITED"
+
+    def __init__(self, message: str = "", *, retry_after_seconds: float | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class InvalidRequestError(ByteRunError):
+    code = "INVALID_REQUEST"
+
+
+class ProjectError(ByteRunError):
+    code = "PROJECT_ERROR"
+
+
+class ProjectNotRunningError(ProjectError):
+    code = "PROJECT_NOT_RUNNING"
+
+    def __init__(self, message: str = "", *, status: str | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.status = status
+
+
+class ProjectStartFailedError(ProjectError):
+    code = "PROJECT_START_FAILED"
+
+
+class ProjectStartTimeoutError(ProjectError):
+    """The wait ended. The start itself is not cancelled; call start() again to keep waiting."""
+
+    code = "PROJECT_START_TIMEOUT"
+
+    def __init__(self, message: str = "", *, last_state: str | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.last_state = last_state
+
+
+class ExecutionBusyError(ByteRunError):
+    """Another run is in progress in this project. The code did not run."""
+
+    code = "EXECUTION_BUSY"
+
+    def __init__(self, message: str = "", *, retry_after_seconds: float | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class ExecutionOutcomeUnknownError(ByteRunError):
+    """The request may have reached the server. Do not assume the code did or did not run."""
+
+    code = "OUTCOME_UNKNOWN"
+
+    def __init__(self, message: str = "", *, reason: str | None = None, kernel_restarted: bool | None = None,
+                 execution_id: str | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.reason = reason
+        self.kernel_restarted = kernel_restarted
+        self.execution_id = execution_id
+
+
+class ServiceError(ByteRunError):
+    code = "SERVICE_ERROR"
+
+
+class ProtocolError(ByteRunError):
+    """An answer we cannot read (for example an HTML page from a firewall)."""
+
+    code = "PROTOCOL_ERROR"
 
 
 class LoginDeniedError(ByteRunError):
