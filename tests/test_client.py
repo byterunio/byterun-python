@@ -1,0 +1,371 @@
+import httpx
+import pytest
+
+from byterun import ByteRun, ExecResult
+from byterun.errors import (
+    AmbiguousProjectError, AuthenticationError, ConnectionFailedError, ExecutionBusyError,
+    ExecutionOutcomeUnknownError, InvalidRequestError, MissingCredentialsError, NotFoundError,
+    PermissionDeniedError, PlanLimitExceededError, ProjectNotRunningError, ProjectStartFailedError,
+    ProjectStartTimeoutError, ProtocolError, RateLimitedError, ServiceError,
+)
+
+from conftest import KEY, json_response
+
+PID = "11111111-1111-1111-1111-111111111111"
+RESOLVE = "POST /api/agent/projects/resolve"
+STATUS = f"GET /api/projects/{PID}"
+ENSURE = f"POST /api/projects/{PID}/ensure-running"
+EXEC = f"POST /api/projects/{PID}/exec"
+STOP = f"POST /api/projects/{PID}/stop"
+
+RESOLVED = {"id": PID, "name": "Analysis", "slug": "analysis", "status": "STOPPED", "created": False}
+RUNNING = {"projectId": PID, "status": "RUNNING", "ready": True, "retryAfterSeconds": None}
+STARTING = {"projectId": PID, "status": "PROVISIONING", "ready": False, "retryAfterSeconds": 2}
+COMPLETED = {
+    "executionId": "exe_abcdefghijklmnopqrstuvwxyz", "status": "COMPLETED", "executionCount": 3, "stdout": "600\n",
+    "stderr": "", "outputs": [{"kind": "execute_result", "mime": {"text/plain": "600"}, "truncated": False}],
+    "error": None, "durationMs": 40,
+    "truncation": {"stdout": False, "stderr": False, "outputs": False, "outputsOmitted": 0, "error": False},
+    "kernelRestarted": False,
+}
+FAILED = {**COMPLETED, "status": "FAILED", "stdout": "before\n", "outputs": [],
+          "error": {"code": "PYTHON_EXCEPTION", "name": "KeyError", "value": "'x'", "traceback": ["Traceback", "KeyError: 'x'"]}}
+
+
+@pytest.fixture
+def client(harness):
+    harness.api.routes[RESOLVE] = json_response(200, RESOLVED)
+    c = ByteRun(api_key=KEY, runtime=harness.runtime)
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def project(client):
+    return client.project()
+
+
+def test_creating_a_client_makes_no_request_and_needs_a_key(harness):
+    with pytest.raises(MissingCredentialsError, match="byterun login"):
+        ByteRun(runtime=harness.runtime)
+    c = ByteRun(api_key=KEY, runtime=harness.runtime)
+    assert harness.api.calls == []
+    assert c.credential_source == "argument"
+    assert KEY not in repr(c)
+
+
+def test_credential_source_is_environment_then_file(harness, monkeypatch):
+    monkeypatch.setenv("BYTERUN_API_KEY", KEY)
+    assert ByteRun(runtime=harness.runtime).credential_source == "environment"
+
+
+# --- project()
+
+def test_project_without_a_name_asks_for_the_default_and_creates_nothing(client, harness):
+    project = client.project()
+    assert harness.api.body_for(RESOLVE) == [{}]
+    assert (project.id, project.name, project.slug, project.created) == (PID, "Analysis", "analysis", False)
+    assert harness.api.auth_for(RESOLVE) == [f"Bearer {KEY}"]
+
+
+def test_project_with_a_name_sends_it_and_create(client, harness):
+    client.project("analysis")
+    client.project("analysis", create=False)
+    assert harness.api.body_for(RESOLVE) == [{"name": "analysis", "create": True}, {"name": "analysis", "create": False}]
+
+
+@pytest.mark.parametrize("name", ["", "   ", 5])
+def test_a_blank_or_wrong_name_is_a_value_error_before_any_request(client, harness, name):
+    with pytest.raises(ValueError):
+        client.project(name)
+    assert harness.api.calls == []
+
+
+@pytest.mark.parametrize("status,body,error", [
+    (404, {"error": "PROJECT_NOT_FOUND", "message": "no"}, NotFoundError),
+    (403, {"error": "FORBIDDEN", "missing_scope": "project:create"}, PermissionDeniedError),
+    (409, {"error": "AMBIGUOUS_PROJECT", "message": "pick one"}, AmbiguousProjectError),
+    (401, {"error": "API_KEY_REVOKED", "message": "revoked"}, AuthenticationError),
+    (400, {"error": "invalid_project_name", "message": "bad"}, InvalidRequestError),
+    (402, {"error": "subscription_required", "reason": "allowance_exhausted"}, PlanLimitExceededError),
+])
+def test_project_errors_are_typed(client, harness, status, body, error):
+    harness.api.routes[RESOLVE] = json_response(status, body)
+    with pytest.raises(error) as raised:
+        client.project("x")
+    assert raised.value.status_code == status
+
+
+def test_error_details_are_kept(client, harness):
+    harness.api.routes[RESOLVE] = json_response(403, {"error": "FORBIDDEN", "missing_scope": "project:create"})
+    with pytest.raises(PermissionDeniedError) as raised:
+        client.project("x")
+    assert raised.value.missing_scope == "project:create"
+    harness.api.routes[RESOLVE] = json_response(401, {"error": "API_KEY_REVOKED"})
+    with pytest.raises(AuthenticationError) as raised:
+        client.project()
+    assert raised.value.reason == "API_KEY_REVOKED"
+
+
+def test_an_unusable_answer_is_a_protocol_error(client, harness):
+    harness.api.routes[RESOLVE] = json_response(200, {"id": "not-a-uuid"})
+    with pytest.raises(ProtocolError):
+        client.project()
+    harness.api.routes[RESOLVE] = httpx.Response(403, text="<html>blocked by firewall</html>")
+    with pytest.raises(ProtocolError):
+        client.project()
+
+
+def test_the_key_is_never_in_an_error(client, harness):
+    harness.api.routes[RESOLVE] = json_response(401, {"error": "UNAUTHENTICATED", "message": "no"})
+    with pytest.raises(AuthenticationError) as raised:
+        client.project()
+    assert KEY not in repr(raised.value) + str(raised.value) + repr(raised.value.__dict__)
+
+
+# --- status, safe retries
+
+def test_status_uses_sdk_words(project, harness):
+    for raw, expected in [("PROVISIONING", "STARTING"), ("RUNNING", "READY"), ("STOPPED", "STOPPED"), ("NEWSTATE", "NEWSTATE")]:
+        harness.api.routes[STATUS] = json_response(200, {"status": raw})
+        assert project.status() == expected
+
+
+def test_a_read_is_retried_after_a_5xx_and_a_lost_connection(project, harness):
+    harness.api.routes[STATUS] = [json_response(503, {"error": "X"}), httpx.ConnectError("down"), json_response(200, {"status": "RUNNING"})]
+    assert project.status() == "READY"
+    assert harness.api.count(STATUS) == 3
+
+
+def test_a_read_gives_up_after_three_attempts(project, harness):
+    harness.api.routes[STATUS] = json_response(503, {"error": "X"})
+    with pytest.raises(ServiceError):
+        project.status()
+    assert harness.api.count(STATUS) == 3
+
+
+# --- start / stop
+
+def test_start_on_a_running_project_returns_ready_at_once(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    seen = []
+    assert project.start(on_status=seen.append) == "READY"
+    assert seen == ["READY"] and harness.api.count(STATUS) == 0
+
+
+def test_start_waits_and_reports_each_new_state_once(project, harness):
+    harness.api.routes[ENSURE] = json_response(202, STARTING)
+    harness.api.routes[STATUS] = [json_response(200, {"status": "PROVISIONING"}), json_response(200, {"status": "PROVISIONING"}),
+                                  json_response(200, {"status": "RUNNING"})]
+    seen = []
+    assert project.start(on_status=seen.append) == "READY"
+    assert seen == ["STARTING", "READY"]
+    assert harness.clock.sleeps[0] == 2.0
+
+
+def test_start_raises_when_the_project_fails_to_start(project, harness):
+    harness.api.routes[ENSURE] = json_response(202, STARTING)
+    harness.api.routes[STATUS] = json_response(200, {"status": "FAILED"})
+    with pytest.raises(ProjectStartFailedError):
+        project.start()
+
+
+def test_start_timeout_says_the_start_continues(project, harness):
+    harness.api.routes[ENSURE] = json_response(202, STARTING)
+    harness.api.routes[STATUS] = json_response(200, {"status": "PROVISIONING"})
+    with pytest.raises(ProjectStartTimeoutError, match="call start\\(\\) again") as raised:
+        project.start(timeout=10)
+    assert raised.value.last_state == "STARTING"
+
+
+def test_start_waits_out_a_project_that_is_still_stopping(project, harness):
+    stopping = json_response(409, {"error": "project_stopping", "retryable": True}, headers={"Retry-After": "2"})
+    harness.api.routes[ENSURE] = [stopping, json_response(200, RUNNING)]
+    assert project.start() == "READY"
+    assert harness.clock.sleeps == [2.0]
+
+
+def test_start_surfaces_a_plan_refusal(project, harness):
+    harness.api.routes[ENSURE] = json_response(402, {"error": "subscription_required", "reason": "expired"})
+    with pytest.raises(PlanLimitExceededError) as raised:
+        project.start()
+    assert raised.value.reason == "expired"
+
+
+def test_stop_returns_the_state_and_does_not_wait(project, harness):
+    harness.api.routes[STOP] = json_response(200, {"status": "STOPPING"})
+    assert project.stop() == "STOPPING"
+    assert harness.api.count(STATUS) == 0
+
+
+# --- exec
+
+def test_exec_starts_then_runs_and_returns_a_result(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(200, COMPLETED)
+    result = project.exec("print(600)", timeout=20)
+    assert isinstance(result, ExecResult) and result.ok
+    assert (result.stdout, result.execution_count, result.duration_ms, result.kernel_restarted) == ("600\n", 3, 40, False)
+    assert result.outputs[0].mime == {"text/plain": "600"}
+    assert harness.api.paths() == [RESOLVE, ENSURE, EXEC]
+    assert harness.api.body_for(EXEC) == [{"code": "print(600)", "timeoutSeconds": 20}]
+
+
+def test_a_python_exception_is_a_result_not_an_exception(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(200, FAILED)
+    result = project.exec("d['x']")
+    assert not result.ok and result.status == "FAILED"
+    assert (result.error.name, result.error.message, result.error.traceback[-1]) == ("KeyError", "'x'", "KeyError: 'x'")
+    assert result.stdout == "before\n"
+
+
+def test_a_timed_out_run_is_a_result(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(200, {**COMPLETED, "status": "TIMED_OUT"})
+    result = project.exec("import time; time.sleep(99)", timeout=1)
+    assert result.status == "TIMED_OUT" and not result.ok
+
+
+def test_auto_start_false_never_starts_and_says_the_project_is_not_running(project, harness):
+    harness.api.routes[EXEC] = json_response(409, {"error": "PROJECT_NOT_RUNNING", "status": "STOPPED", "message": "stopped"})
+    with pytest.raises(ProjectNotRunningError) as raised:
+        project.exec("1", auto_start=False)
+    assert raised.value.status == "STOPPED"
+    assert harness.api.count(ENSURE) == 0 and harness.api.count(EXEC) == 1
+
+
+def test_exec_asks_once_more_when_the_project_stopped_between_start_and_run(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = [json_response(409, {"error": "PROJECT_NOT_RUNNING", "status": "STOPPED"}), json_response(200, COMPLETED)]
+    assert project.exec("1").ok
+    assert harness.api.count(ENSURE) == 2 and harness.api.count(EXEC) == 2
+
+
+def test_exec_does_not_loop_on_a_second_not_running(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(409, {"error": "PROJECT_NOT_RUNNING", "status": "STOPPED"})
+    with pytest.raises(ProjectNotRunningError):
+        project.exec("1")
+    assert harness.api.count(EXEC) == 2
+
+
+def test_busy_means_it_did_not_run_and_carries_the_wait(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(429, {"error": "EXECUTION_BUSY", "retryAfterSeconds": 5}, headers={"Retry-After": "5"})
+    with pytest.raises(ExecutionBusyError) as raised:
+        project.exec("1")
+    assert raised.value.retry_after_seconds == 5
+    assert harness.api.count(EXEC) == 1  # never retried
+
+
+def test_the_key_rate_limit_is_a_different_error(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(429, {"error": "RATE_LIMITED", "retryAfterSeconds": 12}, headers={"Retry-After": "12"})
+    with pytest.raises(RateLimitedError) as raised:
+        project.exec("1")
+    assert raised.value.retry_after_seconds == 12
+
+
+@pytest.mark.parametrize("status,body,reason,restarted", [
+    (502, {"error": "KERNEL_UNAVAILABLE", "kernelRestarted": True}, "kernel_unavailable", True),
+    (502, {"error": "KERNEL_PROTOCOL_ERROR"}, "server_error", None),
+    (500, {"error": "INTERNAL"}, "server_error", None),
+])
+def test_a_server_failure_during_exec_is_outcome_unknown(project, harness, status, body, reason, restarted):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(status, body)
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        project.exec("1")
+    assert (raised.value.reason, raised.value.kernel_restarted) == (reason, restarted)
+    assert harness.api.count(EXEC) == 1
+
+
+@pytest.mark.parametrize("failure,reason", [(httpx.ReadTimeout("slow"), "response_timeout"), (httpx.ReadError("reset"), "connection_lost")])
+def test_a_lost_answer_is_outcome_unknown_and_sent_once(project, harness, failure, reason):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = failure
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        project.exec("1")
+    assert raised.value.reason == reason
+    assert harness.api.count(EXEC) == 1
+
+
+def test_a_request_that_never_left_is_connection_failed_not_unknown(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = httpx.ConnectError("refused")
+    with pytest.raises(ConnectionFailedError):
+        project.exec("1")
+
+
+def test_a_200_that_is_not_a_result_is_outcome_unknown(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(200, {"hello": "world"})
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        project.exec("1")
+    assert raised.value.reason == "bad_response"
+
+
+def test_the_code_is_never_in_an_error(project, harness):
+    secret_code = "token = 'hunter2-very-secret'"
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(413, {"error": "CODE_TOO_LARGE", "message": "too big", "limitBytes": 10})
+    with pytest.raises(InvalidRequestError) as raised:
+        project.exec(secret_code)
+    assert "hunter2" not in repr(raised.value) + str(raised.value)
+    assert raised.value.code == "CODE_TOO_LARGE"
+
+
+@pytest.mark.parametrize("bad", [0, -1, float("nan"), float("inf"), True, "5"])
+def test_a_bad_timeout_is_refused_before_any_request(project, harness, bad):
+    harness.api.calls.clear()
+    with pytest.raises(ValueError):
+        project.exec("1", timeout=bad)
+    assert harness.api.calls == []
+
+
+def test_code_must_be_text(project):
+    with pytest.raises(TypeError):
+        project.exec(b"1")
+
+
+def test_exec_reports_start_progress(project, harness):
+    harness.api.routes[ENSURE] = json_response(202, STARTING)
+    harness.api.routes[STATUS] = json_response(200, {"status": "RUNNING"})
+    harness.api.routes[EXEC] = json_response(200, COMPLETED)
+    seen = []
+    project.exec("1", on_status=seen.append)
+    assert seen == ["STARTING", "READY"]
+
+
+def test_a_kernel_that_was_never_sent_the_code_is_waited_for_and_asked_once_more(project, harness):
+    not_ready = json_response(503, {"error": "KERNEL_NOT_READY", "dispatched": False}, headers={"Retry-After": "4"})
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = [not_ready, json_response(200, COMPLETED)]
+    assert project.exec("1").ok
+    assert harness.api.count(ENSURE) == 1 and harness.api.count(EXEC) == 2
+    assert harness.clock.sleeps == [4.0]
+
+
+def test_dispatched_false_on_a_502_is_also_a_definite_did_not_run(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(502, {"error": "KERNEL_UNAVAILABLE", "dispatched": False})
+    with pytest.raises(ProjectNotRunningError) as raised:
+        project.exec("1", auto_start=False)
+    assert raised.value.status == "WAITING_FOR_KERNEL"
+    assert harness.api.count(EXEC) == 1
+
+
+def test_a_second_kernel_not_ready_is_raised_not_looped(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(503, {"error": "KERNEL_NOT_READY", "dispatched": False})
+    with pytest.raises(ProjectNotRunningError):
+        project.exec("1")
+    assert harness.api.count(EXEC) == 2
+
+
+def test_a_plain_502_without_dispatched_stays_unknown(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(502, {"error": "KERNEL_UNAVAILABLE", "dispatched": True})
+    with pytest.raises(ExecutionOutcomeUnknownError):
+        project.exec("1")
