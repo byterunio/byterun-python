@@ -369,3 +369,132 @@ def test_a_plain_502_without_dispatched_stays_unknown(project, harness):
     harness.api.routes[EXEC] = json_response(502, {"error": "KERNEL_UNAVAILABLE", "dispatched": True})
     with pytest.raises(ExecutionOutcomeUnknownError):
         project.exec("1")
+
+
+# --- exec_file
+
+from byterun import _client  # noqa: E402
+from byterun.errors import InvalidSourceFileError  # noqa: E402
+
+
+@pytest.fixture
+def running(project, harness):
+    harness.api.routes[ENSURE] = json_response(200, RUNNING)
+    harness.api.routes[EXEC] = json_response(200, COMPLETED)
+    harness.api.calls.clear()
+    return project
+
+
+def sent_code(harness):
+    return harness.api.body_for(EXEC)[0]["code"]
+
+
+def test_exec_file_sends_the_text_and_only_the_text(running, harness, tmp_path):
+    script = tmp_path / "agent.py"
+    script.write_text("print('hi')\n", encoding="utf-8")
+    result = running.exec_file(script, timeout=12)
+    assert result.ok
+    assert harness.api.body_for(EXEC) == [{"code": "print('hi')\n", "timeoutSeconds": 12}]
+    assert "agent.py" not in str(harness.api.calls) and str(tmp_path) not in str(harness.api.calls)
+
+
+def test_exec_file_takes_a_string_a_relative_path_and_a_subdirectory(running, harness, tmp_path, monkeypatch):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "job.py").write_text("x = 1", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    running.exec_file("src/job.py")
+    running.exec_file(str(tmp_path / "src" / "job.py"))
+    assert [b["code"] for b in harness.api.body_for(EXEC)] == ["x = 1", "x = 1"]
+
+
+def test_a_unicode_file_name_and_an_upper_case_suffix_work(running, harness, tmp_path):
+    (tmp_path / "分析.PY").write_text("print('é')", encoding="utf-8")
+    running.exec_file(tmp_path / "分析.PY")
+    assert sent_code(harness) == "print('é')"
+
+
+def test_a_utf8_byte_order_mark_is_dropped(running, harness, tmp_path):
+    (tmp_path / "a.py").write_bytes(b"\xef\xbb\xbfprint(1)")
+    running.exec_file(tmp_path / "a.py")
+    assert sent_code(harness) == "print(1)"
+
+
+def test_an_empty_file_is_run_as_empty_code(running, harness, tmp_path):
+    (tmp_path / "e.py").write_text("")
+    running.exec_file(tmp_path / "e.py")
+    assert sent_code(harness) == ""
+
+
+def test_a_syntax_error_is_not_checked_locally(running, harness, tmp_path):
+    (tmp_path / "bad.py").write_text("def (:\n")
+    running.exec_file(tmp_path / "bad.py")
+    assert sent_code(harness) == "def (:\n"
+
+
+def test_a_symlink_is_followed(running, harness, tmp_path):
+    (tmp_path / "real.py").write_text("y = 2")
+    (tmp_path / "link.py").symlink_to(tmp_path / "real.py")
+    running.exec_file(tmp_path / "link.py")
+    assert sent_code(harness) == "y = 2"
+
+
+def test_a_missing_file_is_a_builtin_error_and_nothing_is_sent_or_started(running, harness, tmp_path):
+    with pytest.raises(FileNotFoundError):
+        running.exec_file(tmp_path / "nope.py")
+    assert harness.api.calls == []
+
+
+def test_a_directory_is_an_is_a_directory_error_and_nothing_is_sent(running, harness, tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "dir.py").mkdir()
+    for target in (tmp_path / "pkg", tmp_path / "dir.py"):
+        with pytest.raises(IsADirectoryError):
+            running.exec_file(target)
+    assert harness.api.calls == []
+
+
+@pytest.mark.parametrize("name", ["data.json", "script", "script.txt", "script.py.bak"])
+def test_only_py_files_are_run(running, harness, tmp_path, name):
+    (tmp_path / name).write_text("print(1)")
+    with pytest.raises(InvalidSourceFileError, match="use exec\\(\\)"):
+        running.exec_file(tmp_path / name)
+    assert harness.api.calls == []
+
+
+@pytest.mark.parametrize("payload", ["é".encode("latin-1"), "print(1)".encode("utf-16")])
+def test_a_file_that_is_not_utf8_is_refused_locally(running, harness, tmp_path, payload):
+    (tmp_path / "a.py").write_bytes(payload)
+    with pytest.raises(InvalidSourceFileError, match="not valid UTF-8"):
+        running.exec_file(tmp_path / "a.py")
+    assert harness.api.calls == []
+
+
+def test_a_file_over_the_client_cap_is_refused_before_it_is_read_into_memory(running, harness, tmp_path, monkeypatch):
+    monkeypatch.setattr(_client, "_MAX_SOURCE_BYTES", 10)
+    (tmp_path / "big.py").write_text("x = 1\n" * 5)
+    with pytest.raises(InvalidSourceFileError, match="larger than"):
+        running.exec_file(tmp_path / "big.py")
+    (tmp_path / "ok.py").write_text("x = 1\n")
+    running.exec_file(tmp_path / "ok.py")  # 6 bytes, under the cap
+    assert harness.api.count(EXEC) == 1
+
+
+def test_exec_file_passes_the_exec_options_through(running, harness, tmp_path):
+    (tmp_path / "a.py").write_text("1")
+    harness.api.routes[EXEC] = json_response(409, {"error": "PROJECT_NOT_RUNNING", "status": "STOPPED"})
+    with pytest.raises(ProjectNotRunningError):
+        running.exec_file(tmp_path / "a.py", auto_start=False)
+    assert harness.api.count(ENSURE) == 0
+
+
+def test_exec_file_has_exactly_the_exec_parameters(running, tmp_path):
+    (tmp_path / "a.py").write_text("1")
+    with pytest.raises(TypeError):
+        running.exec_file(tmp_path / "a.py", cpu=4)
+    with pytest.raises(TypeError):
+        running.exec_file(5)
+
+
+def test_an_invalid_source_file_error_is_a_configuration_error():
+    from byterun.errors import ConfigurationError
+    assert issubclass(InvalidSourceFileError, ConfigurationError) and InvalidSourceFileError.code == "INVALID_SOURCE_FILE"
