@@ -19,6 +19,12 @@ class CredentialStoreError(ByteRunError):
     code = "CREDENTIAL_FILE_ERROR"
 
 
+class NotLoggedInError(ByteRunError):
+    """No key was given, none is in the environment and there is no saved login."""
+
+    code = "NOT_LOGGED_IN"
+
+
 class ConnectionFailedError(ByteRunError):
     code = "CONNECTION_FAILED"
 
