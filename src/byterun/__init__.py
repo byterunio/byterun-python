@@ -9,6 +9,6 @@
 
 from byterun._client import ByteRun, ExecError, ExecResult, Output, Project
 
-__version__ = "0.0.3"
+__version__ = "0.0.4"
 
 __all__ = ["ByteRun", "Project", "ExecResult", "ExecError", "Output", "__version__"]
