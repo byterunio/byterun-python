@@ -80,12 +80,12 @@ with ByteRun() as client:
     print(project.template, project.flavor, project.template_version)
 ```
 
-- `flavor` is the machine size (`"small"`, `"large"`, `"gpu_starter"`) and `template` the software image. Both are
+- `flavor` is the machine size (`"small"`, `"medium"`, `"gpu_starter"`) and `template` the software image. Both are
   optional and need a project name; leave them out for the default Python project on `small`. A GPU template on
   its own gets its GPU flavor.
 - They apply when the project is created. An existing project is never changed: asking for different compute is a
   `ConflictError` (`code="PROJECT_COMPUTE_MISMATCH"`).
-- GPU and large machines need a paid plan (`PlanLimitExceededError`, `reason="gpu_not_allowed"` or
+- GPU and `medium` machines need a paid plan (`PlanLimitExceededError`, `reason="gpu_not_allowed"` or
   `"flavor_not_allowed"`). Creating needs the key's `project:create` permission, which `byterun login` keys do not
   include: create such a key in Settings.
 

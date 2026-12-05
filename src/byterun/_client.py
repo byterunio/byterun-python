@@ -214,7 +214,7 @@ class ByteRun:
         With a name that does not exist yet and ``create=True`` (and the key's ``project:create`` permission) the
         project is created. Without a name nothing is ever created.
 
-        ``template`` (the software image), ``flavor`` (the machine size, for example ``"large"`` or ``"gpu_starter"``)
+        ``template`` (the software image), ``flavor`` (the machine size, for example ``"medium"`` or ``"gpu_starter"``)
         and ``template_version`` choose the compute of a project this call creates; ByteRun fills in what you leave out.
         They need a name. An existing project is never changed: if it differs from what you ask for, that is a
         ConflictError with ``code="PROJECT_COMPUTE_MISMATCH"``.
