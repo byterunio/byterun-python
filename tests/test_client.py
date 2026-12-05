@@ -104,7 +104,7 @@ def test_error_details_are_kept(client, harness):
     harness.api.routes[RESOLVE] = json_response(401, {"error": "API_KEY_REVOKED"})
     with pytest.raises(AuthenticationError) as raised:
         client.project()
-    assert raised.value.reason == "API_KEY_REVOKED"
+    assert raised.value.reason == "revoked"
 
 
 def test_an_unusable_answer_is_a_protocol_error(client, harness):

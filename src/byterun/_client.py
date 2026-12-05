@@ -49,6 +49,8 @@ _SAFE_ATTEMPTS = 3
 _POLL_START, _POLL_MAX = 2.0, 10.0
 _MAX_SOURCE_BYTES = 16 * 1024 * 1024  # exec_file reads the whole file into memory; the server's own limit is far lower
 
+_DEAD_KEY = {"API_KEY_REVOKED": "revoked", "API_KEY_EXPIRED": "expired"}  # anything else is passed through
+
 # What the backend calls a state, and what the SDK calls it. Anything else is passed through unchanged.
 _STATUS_NAMES = {"PROVISIONING": "STARTING", "RUNNING": "READY"}
 
@@ -91,6 +93,7 @@ class ExecResult:
 
 
 _REQUEST_ID_KEY = "byterun_request_id"
+_SOURCE_KEY = "byterun_credential_source"
 
 
 def _request_id_of(response: httpx.Response) -> str | None:
@@ -130,7 +133,8 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
     if status >= 500:
         return ServiceError(message, **common)
     if status == 401:
-        return AuthenticationError(message, reason=raw, **common)
+        return AuthenticationError(message, reason=_DEAD_KEY.get(code, raw),
+                                   credential_source=response.extensions.get(_SOURCE_KEY), **common)
     if status == 402:
         return PlanLimitExceededError(message, reason=body.get("reason") or raw, **common)
     if status == 403:
@@ -143,6 +147,8 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
             message, reason=body.get("reason") if isinstance(body.get("reason"), str) else None,
             execution_id=body.get("executionId") if isinstance(body.get("executionId"), str) else None,
             final_status=body.get("status") if isinstance(body.get("status"), str) else None, **common)
+    if status == 409 and code == "DATA_GATEWAY_UNAVAILABLE":
+        return InvalidRequestError(message, code=str(body.get("reason") or code), **common)
     if status == 429:
         if code == "EXECUTION_BUSY":
             return ExecutionBusyError(message, retry_after_seconds=wait, **common)
@@ -190,6 +196,10 @@ class ByteRun:
         """Closes the HTTP connections. Stops nothing."""
         self._api.close()
 
+    def whoami(self) -> "Identity":
+        """What the key in use is: organization, permissions, projects, expiry, allowance. Asks every time."""
+        return _identity.whoami(self)
+
     def project(self, name: str | None = None, *, create: bool = True) -> "Project":
         """The key's default project, or the project called ``name``.
 
@@ -232,7 +242,7 @@ class ByteRun:
         except (ConnectionFailedError, ResponseLost) as failed:
             failed.request_id = request_id
             raise
-        response.extensions[_REQUEST_ID_KEY] = request_id
+        response.extensions.update({_REQUEST_ID_KEY: request_id, _SOURCE_KEY: self.credential_source})
         echoed = response.headers.get("X-Request-Id")
         if executing and echoed is not None and echoed != request_id:
             # Someone else's answer (a proxy, a mixed-up connection).
@@ -249,7 +259,7 @@ class ByteRun:
         try:
             with self._api.stream(method, path, key=self._key, params=params, timeout=timeout,
                                   headers={"X-Request-Id": request_id}) as response:
-                response.extensions[_REQUEST_ID_KEY] = request_id
+                response.extensions.update({_REQUEST_ID_KEY: request_id, _SOURCE_KEY: self.credential_source})
                 yield response
         except (ConnectionFailedError, ResponseLost) as failed:
             failed.request_id = request_id
@@ -376,6 +386,21 @@ class Project:
         The local file is complete or untouched. An existing one is kept (FileExistsError) unless ``overwrite=True``.
         """
         return _files.download(self._client, self.id, remote_path, to, overwrite)
+
+    def sql(self, connection: str, query: str, *, limit: int | None = None) -> "SqlResult":
+        """Run one query on a data connection. Needs the sql permission; the project need not be running.
+
+        Sent once and never repeated: with no answer, ServiceError says the query may have run.
+        """
+        return _data.sql(self._client, self.id, connection, query, limit)
+
+    def connections(self) -> "list[Connection]":
+        """The data connections this project may use: name and type."""
+        return _data.connections(self._client, self.id)
+
+    def schema(self, connection: str) -> "Schema":
+        """The schemas, tables and columns of one database connection, to write SQL without guessing."""
+        return _data.schema(self._client, self.id, connection)
 
     def stop(self) -> str:
         """Ask for the project to stop. Never waits and is never done for you. Needs the start/stop permission."""
@@ -609,5 +634,7 @@ def _result(response: httpx.Response, run: _Run | None = None) -> ExecResult:
     )
 
 
-from byterun import _files  # noqa: E402  (it uses the helpers above)
+from byterun import _data, _files, _identity  # noqa: E402  (they use the helpers above)
+from byterun._data import Column, Connection, Schema, SqlResult  # noqa: E402
 from byterun._files import UploadResult  # noqa: E402
+from byterun._identity import Allowance, Identity  # noqa: E402

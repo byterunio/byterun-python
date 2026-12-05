@@ -21,8 +21,9 @@ This SDK is meant to be the single Python entry point to ByteRun, so you can wor
 platform from your own code, scripts and services. AI agent execution comes first; other
 platform capabilities will be added to the same package rather than split into separate ones.
 
-Available today: projects (start, stop, status), running Python code in them, and uploading and
-downloading files. Planned, in no fixed order and subject to change: SQL, headless jobs, workflows and inference.
+Available today: projects (start, stop, status), running Python code in them, uploading and
+downloading files, SQL on your data connections, and checking what a key is. Planned, in no fixed
+order and subject to change: headless jobs, workflows and inference.
 
 ## Installation
 
@@ -92,6 +93,36 @@ with ByteRun() as client:
   are refused. Size and storage limits depend on your plan (`PlanLimitExceededError` when storage is full).
 - The key needs the files permission. `byterun login` includes it; if you logged in before, run
   `byterun login --force`. Files do not need the project to be running.
+
+## SQL
+
+```python
+with ByteRun() as client:
+    project = client.project()
+    for connection in project.connections():
+        print(connection.name, connection.type)
+    print(project.schema("warehouse").tables)        # schema -> table -> columns
+    result = project.sql("warehouse", "select region, count(*) from sales group by 1", limit=100)
+    print(result.columns, result.rows, result.truncated)
+    project.exec(f"df = byterun.load_result('{result.result_id}')")   # within about 10 minutes
+```
+
+- Data connections are set up in ByteRun. The SDK sees their names and types, never hosts or credentials.
+- SQL does not need the project to be running. A query the database refuses is a result with
+  `ok == False` and `error`. A query is never repeated; if no answer comes back, `ServiceError` says
+  it may have run.
+- Values are text. SQL `NULL` is `None` for BigQuery; Postgres and MySQL return an empty string.
+
+## What is my key?
+
+```python
+me = ByteRun().whoami()
+me.require_scopes("exec", "sql")       # fail early, with the missing permission named
+print(me.org_id, sorted(me.scopes), me.expires_at, me.allowance)
+```
+
+`byterun status` (or `byterun whoami`) prints the same, says which key is used, and warns when it is
+about to expire or when `BYTERUN_API_KEY` overrides your saved login.
 
 ## Logging in from the command line
 
