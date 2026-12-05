@@ -94,7 +94,8 @@ class NotFoundError(ByteRunError):
 
 
 class ConflictError(ByteRunError):
-    """The name is already taken: a file that exists, or a folder where the file would go. Nothing changed."""
+    """What is there conflicts with what was asked: a file or folder already has the name, or a project exists on other
+    compute (``code="PROJECT_COMPUTE_MISMATCH"``). Nothing changed."""
 
     code = "CONFLICT"
 
@@ -138,7 +139,15 @@ class ProjectNotRunningError(ProjectError):
 
 
 class ProjectStartFailedError(ProjectError):
+    """The start failed. ``crash_reason`` is ByteRun's code for why, for example ``gpu_capacity_unavailable`` (an open
+    set), and ``retryable`` whether the same project may start if asked again. Both are None when ByteRun did not say."""
+
     code = "PROJECT_START_FAILED"
+
+    def __init__(self, message: str = "", *, crash_reason: str | None = None, retryable: bool | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.crash_reason = crash_reason
+        self.retryable = retryable
 
 
 class ProjectStartTimeoutError(ProjectError):
