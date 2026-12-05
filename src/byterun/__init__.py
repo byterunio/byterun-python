@@ -12,7 +12,7 @@ from byterun._client import (
     UploadResult,
 )
 
-__version__ = "0.0.5"
+__version__ = "0.0.6"
 
 __all__ = ["ByteRun", "Project", "ExecResult", "ExecError", "Output", "UploadResult",
            "SqlResult", "Column", "Connection", "Schema", "Identity", "Allowance", "__version__"]
