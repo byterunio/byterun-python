@@ -108,7 +108,7 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
     wait = _retry_seconds(response, body)
 
     if executing and (code == "KERNEL_NOT_READY" or body.get("dispatched") is False):
-        # The backend says the code was never sent (spec D30): a definite "did not run", unlike a plain 502.
+        # The backend says the code was never sent: a definite "did not run", unlike a plain 502.
         return ProjectNotRunningError(message, status="WAITING_FOR_KERNEL", **common)
     if status >= 500 and executing:
         return ExecutionOutcomeUnknownError(
