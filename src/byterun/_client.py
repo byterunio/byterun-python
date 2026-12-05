@@ -6,9 +6,10 @@ import logging
 import os
 import re
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import httpx
 
@@ -217,7 +218,8 @@ class ByteRun:
         return data if data is not None else {}
 
     def _once(self, method: str, path: str, *, json: dict | None = None, headers: dict[str, str] | None = None,
-              timeout: float | None = None, executing: bool = False) -> httpx.Response:
+              timeout: float | None = None, executing: bool = False, params: dict | None = None,
+              content=None) -> httpx.Response:
         """One request, no retry. A lost connection raises ConnectionFailedError (not sent) or ResponseLost (may have arrived).
 
         Each call gets a fresh X-Request-Id, for correlation only and never as an idempotency key. With ``executing``,
@@ -225,8 +227,8 @@ class ByteRun:
         """
         request_id = str(uuid.uuid4())
         try:
-            response = self._api.send(method, path, json=json, key=self._key, timeout=timeout,
-                                      headers={**(headers or {}), "X-Request-Id": request_id})
+            response = self._api.send(method, path, json=json, key=self._key, timeout=timeout, params=params,
+                                      content=content, headers={**(headers or {}), "X-Request-Id": request_id})
         except (ConnectionFailedError, ResponseLost) as failed:
             failed.request_id = request_id
             raise
@@ -238,6 +240,20 @@ class ByteRun:
                 "the answer was for a different request; the code may or may not have run", reason="bad_response",
                 status_code=response.status_code, request_id=request_id)
         return response
+
+    @contextmanager
+    def _stream(self, method: str, path: str, *, params: dict | None = None,
+                timeout: float | None = None) -> Iterator[httpx.Response]:
+        """One request whose body the caller reads, with its own request id."""
+        request_id = str(uuid.uuid4())
+        try:
+            with self._api.stream(method, path, key=self._key, params=params, timeout=timeout,
+                                  headers={"X-Request-Id": request_id}) as response:
+                response.extensions[_REQUEST_ID_KEY] = request_id
+                yield response
+        except (ConnectionFailedError, ResponseLost) as failed:
+            failed.request_id = request_id
+            raise
 
     def _send(self, method: str, path: str, *, json: dict | None, safe: bool) -> httpx.Response:
         attempts = _SAFE_ATTEMPTS if safe else 1
@@ -343,6 +359,23 @@ class Project:
             note(state)
             if state != "STARTING":
                 return state
+
+    def upload(self, remote_path: str, data: "bytes | os.PathLike[str]", *, overwrite: bool = False) -> "UploadResult":
+        """Store one file in the project's workspace. Needs the files permission; the project need not be running.
+
+        ``data`` is the bytes themselves or a path object, which is streamed from disk. A ``str`` is refused
+        because it could mean either. An existing file is a ConflictError unless ``overwrite=True``. Without
+        ``overwrite`` an upload whose answer is lost is not repeated: ServiceError says it may have been stored.
+        """
+        return _files.upload(self._client, self.id, remote_path, data, overwrite)
+
+    def download(self, remote_path: str, to: "str | os.PathLike[str] | None" = None, *,
+                 overwrite: bool = False) -> "bytes | Path":
+        """One file from the project's workspace: its bytes, or, with ``to``, that local path once it is written.
+
+        The local file is complete or untouched. An existing one is kept (FileExistsError) unless ``overwrite=True``.
+        """
+        return _files.download(self._client, self.id, remote_path, to, overwrite)
 
     def stop(self) -> str:
         """Ask for the project to stop. Never waits and is never done for you. Needs the start/stop permission."""
@@ -574,3 +607,7 @@ def _result(response: httpx.Response, run: _Run | None = None) -> ExecResult:
         kernel_restarted=bool(data.get("kernelRestarted")),
         raw=data,
     )
+
+
+from byterun import _files  # noqa: E402  (it uses the helpers above)
+from byterun._files import UploadResult  # noqa: E402

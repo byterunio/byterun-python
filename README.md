@@ -21,8 +21,8 @@ This SDK is meant to be the single Python entry point to ByteRun, so you can wor
 platform from your own code, scripts and services. AI agent execution comes first; other
 platform capabilities will be added to the same package rather than split into separate ones.
 
-Available today: projects (start, stop, status) and running Python code in them. Planned, in no
-fixed order and subject to change: files, SQL, headless jobs, workflows and inference.
+Available today: projects (start, stop, status), running Python code in them, and uploading and
+downloading files. Planned, in no fixed order and subject to change: SQL, headless jobs, workflows and inference.
 
 ## Installation
 
@@ -69,6 +69,29 @@ with ByteRun() as client:
 `ByteRun()` finds a key in this order: the `api_key=` argument, then the `BYTERUN_API_KEY`
 environment variable, then the key `byterun login` saved. For CI, servers and containers, create a
 key in Settings, API keys on byterun.io and set `BYTERUN_API_KEY`.
+
+## Files
+
+```python
+from pathlib import Path
+from byterun import ByteRun
+
+with ByteRun() as client:
+    project = client.project()
+    project.upload("data/in.csv", Path("in.csv"))    # a Path is streamed from disk
+    project.upload("data/note.txt", b"hello")        # or pass the bytes
+    project.exec("open('out.txt', 'w').write(open('data/note.txt').read())")
+    project.download("out.txt", "out.txt")           # write a local file
+    content = project.download("out.txt")            # or get the bytes
+```
+
+- Paths are relative to the project's workspace, which is where your code runs. One file per call.
+- Nothing is overwritten unless you say `overwrite=True`: a taken name is a `ConflictError` on upload and a
+  `FileExistsError` for the local file on download. A download is complete or not there at all.
+- Accepted types are common data, text, image and archive formats; notebooks, pickles and executables
+  are refused. Size and storage limits depend on your plan (`PlanLimitExceededError` when storage is full).
+- The key needs the files permission. `byterun login` includes it; if you logged in before, run
+  `byterun login --force`. Files do not need the project to be running.
 
 ## Logging in from the command line
 

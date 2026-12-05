@@ -7,8 +7,8 @@
         print(client.project().exec("1 + 1").stdout)
 """
 
-from byterun._client import ByteRun, ExecError, ExecResult, Output, Project
+from byterun._client import ByteRun, ExecError, ExecResult, Output, Project, UploadResult
 
 __version__ = "0.0.5"
 
-__all__ = ["ByteRun", "Project", "ExecResult", "ExecError", "Output", "__version__"]
+__all__ = ["ByteRun", "Project", "ExecResult", "ExecError", "Output", "UploadResult", "__version__"]

@@ -48,10 +48,16 @@ class FakeApi:
     calls: list = field(default_factory=list)
     request_ids: list = field(default_factory=list)  # (route, X-Request-Id sent)
     idem: list = field(default_factory=list)
+    sent: list = field(default_factory=list)  # the requests themselves
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         key = f"{request.method} {request.url.path}"
-        body = json.loads(request.content) if request.content else None
+        request.read()
+        if request.headers.get("content-type") == "application/octet-stream":
+            body = request.content
+        else:
+            body = json.loads(request.content) if request.content else None
+        self.sent.append(request)
         self.calls.append((key, body, request.headers.get("authorization")))
         self.request_ids.append((key, request.headers.get("x-request-id")))
         self.idem.append((key, request.headers.get("idempotency-key")))
