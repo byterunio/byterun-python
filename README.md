@@ -3,11 +3,10 @@
 The official Python SDK for [ByteRun](https://byterun.io/), an AI infrastructure platform that
 provides execution environments for Python, SQL and AI agents.
 
-> **Early preview.** Version `0.0.x` reserves the `byterun` package name and sets up the
-> project, and adds `byterun login`. The SDK client itself is **not ready yet**: it can't run
-> code today. In the meantime,
-> try ByteRun in the [playground on byterun.io](https://byterun.io/), and follow the
-> [roadmap](https://byterun.io/roadmap) for the first functional release.
+> **Early preview.** Version `0.0.x` is a preview: `byterun login`, and a first client that starts
+> a project and runs Python in it. The API may still change between `0.0.x` releases. Try ByteRun
+> in the [playground on byterun.io](https://byterun.io/), and follow the
+> [roadmap](https://byterun.io/roadmap) for what comes next.
 
 ## What is ByteRun?
 
@@ -22,8 +21,8 @@ This SDK is meant to be the single Python entry point to ByteRun, so you can wor
 platform from your own code, scripts and services. AI agent execution comes first; other
 platform capabilities will be added to the same package rather than split into separate ones.
 
-What is planned, in no fixed order and subject to change: projects, code and agent execution,
-files, SQL, headless jobs, workflows and inference. **None of this is available yet.**
+Available today: projects (start, stop, status) and running Python code in them. Planned, in no
+fixed order and subject to change: files, SQL, headless jobs, workflows and inference.
 
 ## Installation
 
@@ -39,8 +38,37 @@ Check that it installed:
 python -c "import byterun; print(byterun.__version__)"
 ```
 
-The package currently exposes `byterun.__version__` and the `byterun login` / `byterun logout`
-commands below. API documentation and usage examples will appear here once the client is released.
+## Running code
+
+```python
+from byterun import ByteRun
+
+with ByteRun() as client:
+    project = client.project()            # the key's default project
+    result = project.exec("x = 6 * 7; print(x)")
+    print(result.stdout)                  # 42
+    print(project.exec("print(x + 1)").stdout)  # 43: state is kept until the project stops
+    project.stop()
+```
+
+- `exec()` starts the project if it is stopped and waits until it is ready (`auto_start=False` to
+  refuse instead). A Python exception or a timeout comes back as a result: check `result.ok`,
+  `result.status` and `result.error`. Problems with the request itself raise `ByteRunError`.
+- A run is safe to wait for. `exec()` submits it with a key made for that call and polls until it
+  finishes, so a dropped connection, a rate limit or a gateway error is retried without running your
+  code twice. Only two cases are unknown: the backend restarted mid-run (`ExecutionOutcomeUnknownError`,
+  `reason="lost"`) or nothing answered before the deadline. Both carry `execution_id`. If the run
+  finished but its result is no longer stored, you get `ExecutionExpiredError`.
+- Ctrl-C asks ByteRun to cancel the run, then raises `KeyboardInterrupt` as usual with a note saying
+  whether the run may still be going. `cancel_on_interrupt=False` leaves the run alone.
+- `exec_file("script.py")` runs one local file's text as `exec(text)`; nothing else is uploaded.
+- `client.project("name")` picks a project by name, and creates it if the key may create projects.
+- `project.start()`, `project.stop()` and `project.status()` manage the project. `stop()` is never
+  done for you: a running project uses your plan's compute hours.
+
+`ByteRun()` finds a key in this order: the `api_key=` argument, then the `BYTERUN_API_KEY`
+environment variable, then the key `byterun login` saved. For CI, servers and containers, create a
+key in Settings, API keys on byterun.io and set `BYTERUN_API_KEY`.
 
 ## Logging in from the command line
 

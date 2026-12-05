@@ -7,7 +7,7 @@ from pathlib import Path
 import byterun
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPECTED_VERSION = "0.0.3"
+EXPECTED_VERSION = "0.0.4"
 
 
 def test_import_and_version():
@@ -20,7 +20,7 @@ def test_installed_metadata():
     assert meta["Version"] == EXPECTED_VERSION
     assert meta["Requires-Python"] == ">=3.10"
     assert meta["License-Expression"] == "Apache-2.0"
-    assert metadata.requires("byterun") == ["httpx<1,>=0.27"]  # the only runtime dependency (spec A01)
+    assert metadata.requires("byterun") == ["httpx<1,>=0.27"]  # the only runtime dependency
     assert any(e.name == "byterun" and e.value == "byterun.cli:run" for e in metadata.entry_points(group="console_scripts"))
     urls = meta.get_all("Project-URL")
     assert any(u.startswith("Homepage, https://byterun.io/") for u in urls)

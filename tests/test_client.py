@@ -208,7 +208,7 @@ def test_exec_starts_then_runs_and_returns_a_result(project, harness):
     assert (result.stdout, result.execution_count, result.duration_ms, result.kernel_restarted) == ("600\n", 3, 40, False)
     assert result.outputs[0].mime == {"text/plain": "600"}
     assert harness.api.paths() == [RESOLVE, ENSURE, EXEC]
-    assert harness.api.body_for(EXEC) == [{"code": "print(600)", "timeoutSeconds": 20}]
+    assert harness.api.body_for(EXEC) == [{"code": "print(600)", "timeoutSeconds": 20, "waitSeconds": 20}]
 
 
 def test_a_python_exception_is_a_result_not_an_exception(project, harness):
@@ -278,17 +278,20 @@ def test_a_server_failure_during_exec_is_outcome_unknown(project, harness, statu
     with pytest.raises(ExecutionOutcomeUnknownError) as raised:
         project.exec("1")
     assert (raised.value.reason, raised.value.kernel_restarted) == (reason, restarted)
-    assert harness.api.count(EXEC) == 1
+    # 502 is retried; a plain 500 is not on the retry list. Same key each time, so a retry never runs the code twice.
+    assert harness.api.count(EXEC) == (3 if status == 502 else 1)
+    assert len(set(harness.api.keys_for(EXEC))) == 1
 
 
 @pytest.mark.parametrize("failure,reason", [(httpx.ReadTimeout("slow"), "response_timeout"), (httpx.ReadError("reset"), "connection_lost")])
-def test_a_lost_answer_is_outcome_unknown_and_sent_once(project, harness, failure, reason):
+def test_a_lost_answer_is_retried_with_the_same_key_then_outcome_unknown(project, harness, failure, reason):
     harness.api.routes[ENSURE] = json_response(200, RUNNING)
     harness.api.routes[EXEC] = failure
     with pytest.raises(ExecutionOutcomeUnknownError) as raised:
         project.exec("1")
     assert raised.value.reason == reason
-    assert harness.api.count(EXEC) == 1
+    assert harness.api.count(EXEC) == 3
+    assert len(set(harness.api.keys_for(EXEC))) == 1
 
 
 def test_a_request_that_never_left_is_connection_failed_not_unknown(project, harness):
@@ -394,7 +397,7 @@ def test_exec_file_sends_the_text_and_only_the_text(running, harness, tmp_path):
     script.write_text("print('hi')\n", encoding="utf-8")
     result = running.exec_file(script, timeout=12)
     assert result.ok
-    assert harness.api.body_for(EXEC) == [{"code": "print('hi')\n", "timeoutSeconds": 12}]
+    assert harness.api.body_for(EXEC) == [{"code": "print('hi')\n", "timeoutSeconds": 12, "waitSeconds": 20}]
     assert "agent.py" not in str(harness.api.calls) and str(tmp_path) not in str(harness.api.calls)
 
 
@@ -549,7 +552,7 @@ def test_an_exec_error_carries_the_request_id_and_says_it_in_its_text(running, h
     harness.api.routes[EXEC] = json_response(status, body)
     with pytest.raises(Exception) as raised:
         running.exec("1", auto_start=False)
-    rid = harness.api.ids_for(EXEC)[0]
+    rid = harness.api.ids_for(EXEC)[-1]  # of the last attempt, where it is retried
     assert raised.value.request_id == rid
     assert f"request_id={rid}" in str(raised.value) and f"code={raised.value.code}" in str(raised.value)
     assert KEY not in str(raised.value)
@@ -559,7 +562,7 @@ def test_a_lost_answer_still_hands_over_the_id(running, harness):
     harness.api.routes[EXEC] = httpx.ReadTimeout("slow")
     with pytest.raises(ExecutionOutcomeUnknownError) as raised:
         running.exec("1")
-    assert raised.value.request_id == harness.api.ids_for(EXEC)[0]
+    assert raised.value.request_id == harness.api.ids_for(EXEC)[-1]
     assert raised.value.execution_id is None  # only when the server returned one
 
 
@@ -567,7 +570,7 @@ def test_a_request_that_never_left_has_the_id_too(running, harness):
     harness.api.routes[EXEC] = httpx.ConnectError("refused")
     with pytest.raises(ConnectionFailedError) as raised:
         running.exec("1")
-    assert raised.value.request_id == harness.api.ids_for(EXEC)[0]
+    assert raised.value.request_id == harness.api.ids_for(EXEC)[-1]
 
 
 def test_an_answer_that_echoes_our_id_is_accepted(running, harness):

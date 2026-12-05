@@ -3,7 +3,7 @@
 "Did my code run?" is answered by the type: ExecutionBusyError, RateLimitedError, AuthenticationError,
 PermissionDeniedError, NotFoundError, PlanLimitExceededError, InvalidRequestError, ProjectError,
 ConnectionFailedError and ConfigurationError all mean no. ExecutionOutcomeUnknownError means we do not
-know. An ExecResult means it ran.
+know. ExecutionExpiredError means it ran and the result is gone. An ExecResult means it ran.
 """
 
 from __future__ import annotations
@@ -165,6 +165,22 @@ class ExecutionOutcomeUnknownError(ByteRunError):
         self.reason = reason
         self.kernel_restarted = kernel_restarted
         self.execution_id = execution_id
+
+
+class ExecutionExpiredError(ByteRunError):
+    """The run finished, but its result is no longer stored (``reason`` is "expired", "evicted" or "result_store_failed").
+
+    The code did run. Submit it again with a new call if you still need the output.
+    """
+
+    code = "EXECUTION_EXPIRED"
+
+    def __init__(self, message: str = "", *, reason: str | None = None, execution_id: str | None = None,
+                 final_status: str | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.reason = reason
+        self.execution_id = execution_id
+        self.final_status = final_status
 
 
 class ServiceError(ByteRunError):
