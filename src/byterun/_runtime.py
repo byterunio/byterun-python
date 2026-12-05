@@ -6,6 +6,7 @@ import random
 import socket
 import sys
 import time
+from datetime import datetime, timezone
 import webbrowser
 from dataclasses import dataclass, field
 from typing import Callable, TextIO
@@ -25,6 +26,7 @@ class Runtime:
     transport: httpx.BaseTransport | None = None
     sleep: Callable[[float], None] = time.sleep
     monotonic: Callable[[], float] = time.monotonic
+    now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
     jitter: Callable[[], float] = lambda: random.random() * 0.25  # seconds added to a retry delay so clients do not retry in step
     open_url: Callable[[str], bool] = _open_url
     hostname: Callable[[], str] = socket.gethostname

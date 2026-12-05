@@ -1,4 +1,4 @@
-"""The `byterun` command: login, logout. Exit codes: 0 ok, 1 failure, 2 usage, 130 Ctrl+C."""
+"""The `byterun` command: login, logout, status. Exit codes: 0 ok, 1 failure, 2 usage, 130 Ctrl+C."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import argparse
 import sys
 
 import byterun
-from byterun import _login
+from byterun import _login, _status
 from byterun._runtime import Runtime
 from byterun.errors import ByteRunError
 
@@ -22,6 +22,7 @@ def _parser() -> argparse.ArgumentParser:
 
     logout = commands.add_parser("logout", help="revoke this machine's key and delete the saved credentials")
     logout.add_argument("--local-only", action="store_true", help="only delete the file; the key stays valid")
+    commands.add_parser("status", aliases=["whoami"], help="show which key is used, what it may do and when it expires")
     return parser
 
 
@@ -38,7 +39,9 @@ def main(argv: list[str] | None = None, runtime: Runtime | None = None) -> int:
     try:
         if args.command == "login":
             return _login.login(runtime, force=args.force, open_browser=not args.no_browser)
-        return _login.logout(runtime, local_only=args.local_only)
+        if args.command == "logout":
+            return _login.logout(runtime, local_only=args.local_only)
+        return _status.status(runtime)
     except ByteRunError as error:
         runtime.warn(f"error: {error}")
         return _login.EXIT_FAILED

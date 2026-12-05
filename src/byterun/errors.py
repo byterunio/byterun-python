@@ -73,9 +73,10 @@ class ConnectionFailedError(ByteRunError):
 class AuthenticationError(ByteRunError):
     code = "UNAUTHENTICATED"
 
-    def __init__(self, message: str = "", *, reason: str | None = None, **kw) -> None:
+    def __init__(self, message: str = "", *, reason: str | None = None, credential_source: str | None = None, **kw) -> None:
         super().__init__(message, **kw)
-        self.reason = reason
+        self.reason = reason  # "revoked", "expired", or what the server said (open set)
+        self.credential_source = credential_source  # where the refused key came from
 
 
 class PermissionDeniedError(ByteRunError):
