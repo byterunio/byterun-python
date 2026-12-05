@@ -245,6 +245,11 @@ def test_a_202_without_an_id_is_unknown(project, harness):
 
 # --- Ctrl-C
 
+def shown(error, caplog):
+    """What the user is told: the exception's notes (Python 3.11+) plus the logger warning (every version)."""
+    return "\n".join(getattr(error, "__notes__", [])) + "\n" + caplog.text
+
+
 def interrupt(request):
     raise KeyboardInterrupt
 
@@ -259,36 +264,36 @@ def test_ctrl_c_while_polling_cancels_by_key_then_reraises_with_a_note(project, 
     (submit_key,) = set(harness.api.keys_for(EXEC))
     assert harness.api.keys_for(CANCEL) == [submit_key]
     assert harness.api.body_for(CANCEL) == [None]
-    note = "\n".join(getattr(raised.value, "__notes__", []))
+    note = shown(raised.value, caplog)
     assert EID in note and submit_key in note and "cancel requested" in note
     assert any(EID in r.getMessage() for r in caplog.records)
 
 
-def test_ctrl_c_before_the_submit_answered_still_cancels_by_key(project, harness):
+def test_ctrl_c_before_the_submit_answered_still_cancels_by_key(project, harness, caplog):
     harness.api.routes[EXEC] = interrupt
     harness.api.routes[CANCEL] = json_response(200, {"executionId": EID, "status": "CANCELLED", "dispatched": False})
     with pytest.raises(KeyboardInterrupt) as raised:
         project.exec("1")
     assert harness.api.count(CANCEL) == 1
-    assert "the execution" in "\n".join(getattr(raised.value, "__notes__", []))
+    assert "the execution" in shown(raised.value, caplog)
 
 
-def test_a_cancel_that_fails_is_retried_once_and_the_note_says_the_run_may_continue(project, harness):
+def test_a_cancel_that_fails_is_retried_once_and_the_note_says_the_run_may_continue(project, harness, caplog):
     harness.api.routes[EXEC] = interrupt
     harness.api.routes[CANCEL] = httpx.ReadTimeout("slow")
     with pytest.raises(KeyboardInterrupt) as raised:
         project.exec("1")
     assert harness.api.count(CANCEL) == 2
-    assert "may still be going" in "\n".join(getattr(raised.value, "__notes__", []))
+    assert "may still be going" in shown(raised.value, caplog)
 
 
-def test_a_second_ctrl_c_during_the_cancel_abandons_it_and_still_raises_the_first(project, harness):
+def test_a_second_ctrl_c_during_the_cancel_abandons_it_and_still_raises_the_first(project, harness, caplog):
     harness.api.routes[EXEC] = interrupt
     harness.api.routes[CANCEL] = interrupt
     with pytest.raises(KeyboardInterrupt) as raised:
         project.exec("1")
     assert harness.api.count(CANCEL) == 1
-    assert "may still be going" in "\n".join(getattr(raised.value, "__notes__", []))
+    assert "may still be going" in shown(raised.value, caplog)
 
 
 def test_a_refused_cancel_is_not_retried(project, harness):
@@ -299,13 +304,13 @@ def test_a_refused_cancel_is_not_retried(project, harness):
     assert harness.api.count(CANCEL) == 1
 
 
-def test_cancel_on_interrupt_false_sends_no_cancel_and_says_the_run_continues(project, harness):
+def test_cancel_on_interrupt_false_sends_no_cancel_and_says_the_run_continues(project, harness, caplog):
     harness.api.routes[EXEC] = json_response(202, ACCEPTED)
     harness.api.routes[GET] = interrupt
     with pytest.raises(KeyboardInterrupt) as raised:
         project.exec("slow()", cancel_on_interrupt=False)
     assert harness.api.count(CANCEL) == 0
-    assert "continues on the server" in "\n".join(getattr(raised.value, "__notes__", []))
+    assert "continues on the server" in shown(raised.value, caplog)
 
 
 def test_exec_file_passes_cancel_on_interrupt_through(project, harness, tmp_path):
@@ -337,5 +342,5 @@ def test_the_code_and_the_key_secret_are_never_in_the_note_or_log(project, harne
     with caplog.at_level(logging.WARNING, logger="byterun"):
         with pytest.raises(KeyboardInterrupt) as raised:
             project.exec("token = 'hunter2-very-secret'")
-    text = "\n".join(getattr(raised.value, "__notes__", [])) + caplog.text
+    text = shown(raised.value, caplog) + caplog.text
     assert "hunter2" not in text and KEY not in text
