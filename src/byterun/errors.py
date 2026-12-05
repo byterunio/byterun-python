@@ -23,6 +23,12 @@ class ByteRunError(Exception):
         self.status_code = status_code
         self.request_id = request_id
 
+    def __str__(self) -> str:
+        # The id is what to quote to support; the code says what kind of failure it was.
+        if self.request_id:
+            return f"{self.message} (code={self.code}, request_id={self.request_id})"
+        return self.message
+
 
 class ConfigurationError(ByteRunError):
     """Something on this machine is wrong; nothing was sent."""

@@ -501,3 +501,95 @@ def test_exec_file_has_exactly_the_exec_parameters(running, tmp_path):
 def test_an_invalid_source_file_error_is_a_configuration_error():
     from byterun.errors import ConfigurationError
     assert issubclass(InvalidSourceFileError, ConfigurationError) and InvalidSourceFileError.code == "INVALID_SOURCE_FILE"
+
+
+# --- request ids (spec G42)
+
+import uuid  # noqa: E402
+
+
+def echo(body, status=200):
+    return lambda request: json_response(status, body, headers={"X-Request-Id": request.headers["x-request-id"]})
+
+
+def test_every_request_carries_its_own_uuid(project, harness):
+    harness.api.routes[STATUS] = json_response(200, {"status": "RUNNING"})
+    project.status()
+    project.status()
+    ids = harness.api.ids_for(RESOLVE) + harness.api.ids_for(STATUS)
+    assert len(ids) == 3 and len(set(ids)) == 3
+    assert all(uuid.UUID(i) for i in ids)
+
+
+def test_a_result_carries_the_id_that_was_sent(running, harness):
+    result = running.exec("1")
+    assert result.request_id == harness.api.ids_for(EXEC)[0]
+
+
+def test_two_identical_calls_are_two_requests_with_different_ids(running, harness):
+    running.exec("same code")
+    running.exec("same code")
+    first, second = harness.api.ids_for(EXEC)
+    assert first != second
+
+
+def test_each_attempt_of_a_retried_read_has_a_fresh_id_and_the_error_has_the_last(project, harness):
+    harness.api.routes[STATUS] = json_response(503, {"error": "X"})
+    with pytest.raises(ServiceError) as raised:
+        project.status()
+    ids = harness.api.ids_for(STATUS)
+    assert len(ids) == 3 and len(set(ids)) == 3
+    assert raised.value.request_id == ids[-1]
+
+
+@pytest.mark.parametrize("status,body", [
+    (409, {"error": "PROJECT_NOT_RUNNING", "status": "STOPPED"}),
+    (429, {"error": "EXECUTION_BUSY", "retryAfterSeconds": 5}),
+    (502, {"error": "KERNEL_UNAVAILABLE"}),
+    (413, {"error": "CODE_TOO_LARGE"}),
+])
+def test_an_exec_error_carries_the_request_id_and_says_it_in_its_text(running, harness, status, body):
+    harness.api.routes[EXEC] = json_response(status, body)
+    with pytest.raises(Exception) as raised:
+        running.exec("1", auto_start=False)
+    rid = harness.api.ids_for(EXEC)[-1]  # of the last attempt, where it is retried
+    assert raised.value.request_id == rid
+    assert f"request_id={rid}" in str(raised.value) and f"code={raised.value.code}" in str(raised.value)
+    assert KEY not in str(raised.value)
+
+
+def test_a_lost_answer_still_hands_over_the_id(running, harness):
+    harness.api.routes[EXEC] = httpx.ReadTimeout("slow")
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        running.exec("1")
+    assert raised.value.request_id == harness.api.ids_for(EXEC)[-1]
+    assert raised.value.execution_id is None  # only when the server returned one
+
+
+def test_a_request_that_never_left_has_the_id_too(running, harness):
+    harness.api.routes[EXEC] = httpx.ConnectError("refused")
+    with pytest.raises(ConnectionFailedError) as raised:
+        running.exec("1")
+    assert raised.value.request_id == harness.api.ids_for(EXEC)[-1]
+
+
+def test_an_answer_that_echoes_our_id_is_accepted(running, harness):
+    harness.api.routes[EXEC] = echo(COMPLETED)
+    assert running.exec("1").ok
+
+
+def test_an_answer_for_another_request_is_never_read_as_this_result(running, harness):
+    harness.api.routes[EXEC] = json_response(200, COMPLETED, headers={"X-Request-Id": "someone-elses"})
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        running.exec("1")
+    assert raised.value.reason == "bad_response"
+    assert raised.value.request_id == harness.api.ids_for(EXEC)[0]
+
+
+def test_an_answer_with_no_echoed_id_is_still_accepted(running, harness):
+    assert running.exec("1").ok  # COMPLETED is sent without the header
+
+
+def test_errors_without_a_request_id_print_just_the_message():
+    from byterun.errors import ByteRunError
+    assert str(ByteRunError("plain")) == "plain"

@@ -344,3 +344,54 @@ def test_the_code_and_the_key_secret_are_never_in_the_note_or_log(project, harne
             project.exec("token = 'hunter2-very-secret'")
     text = shown(raised.value, caplog) + caplog.text
     assert "hunter2" not in text and KEY not in text
+
+
+# -- request ids on the submit, poll and cancel path
+
+
+def test_every_retry_and_poll_has_a_fresh_request_id_under_one_idempotency_key(project, harness):
+    harness.api.routes[EXEC] = [json_response(502, {"error": "BAD_GATEWAY"}), json_response(202, ACCEPTED)]
+    harness.api.routes[GET] = json_response(200, DONE)
+    result = project.exec("slow()")
+    submits, polls = harness.api.ids_for(EXEC), harness.api.ids_for(GET)
+    assert len(set(submits + polls)) == 3
+    assert len(set(harness.api.keys_for(EXEC))) == 1
+    assert result.request_id == polls[-1]
+
+
+def test_a_poll_answer_for_another_request_is_never_read_as_this_result(project, harness):
+    harness.api.routes[EXEC] = json_response(202, ACCEPTED)
+    harness.api.routes[GET] = json_response(200, DONE, headers={"X-Request-Id": "someone-else"})
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        project.exec("slow()")
+    assert raised.value.reason == "bad_response" and raised.value.execution_id == EID
+    assert raised.value.request_id == harness.api.ids_for(GET)[0]
+
+
+@pytest.mark.parametrize("answer, error", [
+    ({**DONE, "status": "LOST"}, ExecutionOutcomeUnknownError),
+    ({**DONE, "resultUnavailable": True}, ExecutionExpiredError),
+])
+def test_a_lost_or_unstored_result_carries_the_request_id(project, harness, answer, error):
+    harness.api.routes[EXEC] = json_response(200, answer)
+    with pytest.raises(error) as raised:
+        project.exec("1")
+    assert raised.value.request_id == harness.api.ids_for(EXEC)[-1]
+
+
+def test_a_lost_poll_hands_over_both_ids(project, harness):
+    harness.api.routes[EXEC] = json_response(202, ACCEPTED)
+    harness.api.routes[GET] = httpx.ReadTimeout("slow")
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        project.exec("slow()")
+    assert raised.value.execution_id == EID
+    assert raised.value.request_id == harness.api.ids_for(GET)[-1]
+
+
+def test_a_cancel_sends_its_own_request_id(project, harness):
+    harness.api.routes[EXEC] = interrupt
+    harness.api.routes[CANCEL] = json_response(200, DONE)
+    with pytest.raises(KeyboardInterrupt):
+        project.exec("slow()")
+    (cancel_id,) = harness.api.ids_for(CANCEL)
+    assert cancel_id and cancel_id not in harness.api.ids_for(EXEC)

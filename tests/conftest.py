@@ -46,12 +46,14 @@ class FakeApi:
 
     routes: dict = field(default_factory=dict)
     calls: list = field(default_factory=list)
+    request_ids: list = field(default_factory=list)  # (route, X-Request-Id sent)
     idem: list = field(default_factory=list)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         key = f"{request.method} {request.url.path}"
         body = json.loads(request.content) if request.content else None
         self.calls.append((key, body, request.headers.get("authorization")))
+        self.request_ids.append((key, request.headers.get("x-request-id")))
         self.idem.append((key, request.headers.get("idempotency-key")))
         answer = self.routes.get(key)
         assert answer is not None, f"unexpected request {key}"
@@ -68,6 +70,9 @@ class FakeApi:
 
     def count(self, key):
         return self.paths().count(key)
+
+    def ids_for(self, key):
+        return [rid for path, rid in self.request_ids if path == key]
 
     def keys_for(self, key):
         return [k for path, k in self.idem if path == key]
