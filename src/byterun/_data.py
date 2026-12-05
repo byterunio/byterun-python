@@ -23,9 +23,8 @@ class Column:
 class SqlResult:
     """What the database answered. A query it refused is a result with ``ok == False``, not an exception.
 
-    Values are the data gateway's text; do not rely on Python types. SQL NULL is None only for BigQuery:
-    Postgres and MySQL give an empty string. ``result_id`` can be loaded in the project with
-    ``byterun.load_result(result_id)`` inside ``exec`` for about 10 minutes.
+    Values are the data gateway's text, or None for SQL NULL; do not rely on Python types. ``result_id``
+    can be loaded in the project with ``byterun.load_result(result_id)`` inside ``exec`` for about 10 minutes.
     """
 
     status: str  # COMPLETED | FAILED (open set)

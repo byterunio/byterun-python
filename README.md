@@ -91,6 +91,7 @@ with ByteRun() as client:
   `FileExistsError` for the local file on download. A download is complete or not there at all.
 - Accepted types are common data, text, image and archive formats; notebooks, pickles and executables
   are refused. Size and storage limits depend on your plan (`PlanLimitExceededError` when storage is full).
+  They are checked on uploads; files your code writes in the project are not capped by them.
 - The key needs the files permission. `byterun login` includes it; if you logged in before, run
   `byterun login --force`. Files do not need the project to be running.
 
@@ -111,7 +112,7 @@ with ByteRun() as client:
 - SQL does not need the project to be running. A query the database refuses is a result with
   `ok == False` and `error`. A query is never repeated; if no answer comes back, `ServiceError` says
   it may have run.
-- Values are text. SQL `NULL` is `None` for BigQuery; Postgres and MySQL return an empty string.
+- Values are text. SQL `NULL` is `None`, and an empty string stays `""`.
 
 ## What is my key?
 
