@@ -54,6 +54,13 @@ with ByteRun() as client:
 - `exec()` starts the project if it is stopped and waits until it is ready (`auto_start=False` to
   refuse instead). A Python exception or a timeout comes back as a result: check `result.ok`,
   `result.status` and `result.error`. Problems with the request itself raise `ByteRunError`.
+- A run is safe to wait for. `exec()` submits it with a key made for that call and polls until it
+  finishes, so a dropped connection, a rate limit or a gateway error is retried without running your
+  code twice. Only two cases are unknown: the backend restarted mid-run (`ExecutionOutcomeUnknownError`,
+  `reason="lost"`) or nothing answered before the deadline. Both carry `execution_id`. If the run
+  finished but its result is no longer stored, you get `ExecutionExpiredError`.
+- Ctrl-C asks ByteRun to cancel the run, then raises `KeyboardInterrupt` as usual with a note saying
+  whether the run may still be going. `cancel_on_interrupt=False` leaves the run alone.
 - `exec_file("script.py")` runs one local file's text as `exec(text)`; nothing else is uploaded.
 - `client.project("name")` picks a project by name, and creates it if the key may create projects.
 - `project.start()`, `project.stop()` and `project.status()` manage the project. `stop()` is never
