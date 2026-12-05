@@ -2,7 +2,7 @@
 
 "Did my code run?" is answered by the type: ExecutionBusyError, RateLimitedError, AuthenticationError,
 PermissionDeniedError, NotFoundError, PlanLimitExceededError, InvalidRequestError, ProjectError,
-ConnectionFailedError and ConfigurationError all mean no. ExecutionOutcomeUnknownError means we do not
+ConflictError, ConnectionFailedError and ConfigurationError all mean no. ExecutionOutcomeUnknownError means we do not
 know. ExecutionExpiredError means it ran and the result is gone. An ExecResult means it ran.
 """
 
@@ -90,6 +90,12 @@ class NotFoundError(ByteRunError):
     """Also what another organization's project looks like."""
 
     code = "NOT_FOUND"
+
+
+class ConflictError(ByteRunError):
+    """The name is already taken: a file that exists, or a folder where the file would go. Nothing changed."""
+
+    code = "CONFLICT"
 
 
 class AmbiguousProjectError(ByteRunError):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from typing import Iterator
 from urllib.parse import urlsplit
 
 import httpx
@@ -45,12 +47,25 @@ class Api:
             raise ConnectionFailedError(f"cannot reach ByteRun at {self.host} ({type(error).__name__})") from None
 
     def send(self, method: str, path: str, *, json: dict | None = None, key: str | None = None,
-             timeout: float | None = None, headers: dict[str, str] | None = None) -> httpx.Response:
+             timeout: float | None = None, headers: dict[str, str] | None = None, params: dict | None = None,
+             content=None) -> httpx.Response:
         """Like request(), but tells apart "never sent" (ConnectionFailedError) from "may have arrived" (ResponseLost)."""
-        headers = {**(headers or {}), **({"Authorization": f"Bearer {key}"} if key else {})} or None
-        extra = {} if timeout is None else {"timeout": httpx.Timeout(timeout, connect=15.0)}
+        with self._sending():
+            return self._client.request(method, path, json=json, params=params, content=content,
+                                        headers=_authorized(key, headers), **_limit(timeout))
+
+    @contextmanager
+    def stream(self, method: str, path: str, *, key: str | None = None, timeout: float | None = None,
+               headers: dict[str, str] | None = None, params: dict | None = None) -> Iterator[httpx.Response]:
+        """Like send(), with the body left unread. A failure while the caller reads it is ResponseLost too."""
+        with self._sending(), self._client.stream(method, path, params=params, headers=_authorized(key, headers),
+                                                  **_limit(timeout)) as response:
+            yield response
+
+    @contextmanager
+    def _sending(self) -> Iterator[None]:
         try:
-            return self._client.request(method, path, json=json, headers=headers, **extra)
+            yield
         except _NOT_SENT:
             raise ConnectionFailedError(f"cannot reach ByteRun at {self.host}") from None
         except httpx.TimeoutException:
@@ -60,6 +75,14 @@ class Api:
 
     def close(self) -> None:
         self._client.close()
+
+
+def _authorized(key: str | None, headers: dict[str, str] | None) -> dict[str, str] | None:
+    return {**(headers or {}), **({"Authorization": f"Bearer {key}"} if key else {})} or None
+
+
+def _limit(timeout: float | None) -> dict:
+    return {} if timeout is None else {"timeout": httpx.Timeout(timeout, connect=15.0)}
 
 
 def retry_after(response: httpx.Response, default: float) -> float:
