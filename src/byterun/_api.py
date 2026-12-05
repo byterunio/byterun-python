@@ -45,9 +45,9 @@ class Api:
             raise ConnectionFailedError(f"cannot reach ByteRun at {self.host} ({type(error).__name__})") from None
 
     def send(self, method: str, path: str, *, json: dict | None = None, key: str | None = None,
-             timeout: float | None = None) -> httpx.Response:
+             timeout: float | None = None, headers: dict[str, str] | None = None) -> httpx.Response:
         """Like request(), but tells apart "never sent" (ConnectionFailedError) from "may have arrived" (ResponseLost)."""
-        headers = {"Authorization": f"Bearer {key}"} if key else None
+        headers = {**(headers or {}), **({"Authorization": f"Bearer {key}"} if key else {})} or None
         extra = {} if timeout is None else {"timeout": httpx.Timeout(timeout, connect=15.0)}
         try:
             return self._client.request(method, path, json=json, headers=headers, **extra)

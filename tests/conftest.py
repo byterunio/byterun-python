@@ -46,11 +46,13 @@ class FakeApi:
 
     routes: dict = field(default_factory=dict)
     calls: list = field(default_factory=list)
+    idem: list = field(default_factory=list)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         key = f"{request.method} {request.url.path}"
         body = json.loads(request.content) if request.content else None
         self.calls.append((key, body, request.headers.get("authorization")))
+        self.idem.append((key, request.headers.get("idempotency-key")))
         answer = self.routes.get(key)
         assert answer is not None, f"unexpected request {key}"
         if isinstance(answer, list):
@@ -66,6 +68,9 @@ class FakeApi:
 
     def count(self, key):
         return self.paths().count(key)
+
+    def keys_for(self, key):
+        return [k for path, k in self.idem if path == key]
 
     def auth_for(self, key):
         return [auth for path, _, auth in self.calls if path == key]
@@ -130,6 +135,7 @@ def harness():
         transport=httpx.MockTransport(api),
         sleep=clock.sleep,
         monotonic=clock.monotonic,
+        jitter=lambda: 0.0,
         open_url=open_url,
         hostname=lambda: "devbox",
         stdout=console.out,

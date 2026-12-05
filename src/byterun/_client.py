@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -18,6 +20,7 @@ from byterun.errors import (
     AuthenticationError,
     ByteRunError,
     ExecutionBusyError,
+    ExecutionExpiredError,
     ExecutionOutcomeUnknownError,
     InvalidRequestError,
     InvalidSourceFileError,
@@ -36,7 +39,11 @@ from byterun.errors import (
 __all__ = ["ByteRun", "Project", "ExecResult", "Output", "ExecError"]
 
 _PROJECT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-_EXEC_GRACE_SECONDS = 30.0  # the server stops a run at its timeout, then interrupts; leave room before giving up on the answer
+_SUBMIT_WAIT, _POLL_WAIT = 20, 25  # seconds a call may hold the connection for the run (the server's cap is 30)
+_HTTP_GRACE = 30.0  # added to a wait for the HTTP timeout, so the server's answer arrives before the client gives up
+_DEADLINE_SLACK = 90.0  # on top of the run's own timeout: the overall deadline for submit and poll together
+_CANCEL_TIMEOUT = 5.0
+_log = logging.getLogger("byterun")
 _SAFE_ATTEMPTS = 3
 _POLL_START, _POLL_MAX = 2.0, 10.0
 _MAX_SOURCE_BYTES = 16 * 1024 * 1024  # exec_file reads the whole file into memory; the server's own limit is far lower
@@ -101,12 +108,13 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
     wait = _retry_seconds(response, body)
 
     if executing and (code == "KERNEL_NOT_READY" or body.get("dispatched") is False):
-        # The backend says the code was never sent (spec D30): a definite "did not run", unlike a plain 502.
+        # The backend says the code was never sent: a definite "did not run", unlike a plain 502.
         return ProjectNotRunningError(message, status="WAITING_FOR_KERNEL", **common)
     if status >= 500 and executing:
         return ExecutionOutcomeUnknownError(
             message, reason="kernel_unavailable" if code == "KERNEL_UNAVAILABLE" else "server_error",
-            kernel_restarted=body.get("kernelRestarted") if isinstance(body.get("kernelRestarted"), bool) else None, **common)
+            kernel_restarted=body.get("kernelRestarted") if isinstance(body.get("kernelRestarted"), bool) else None,
+            execution_id=body.get("executionId") if isinstance(body.get("executionId"), str) else None, **common)
     if _json(response) is None and status != 429:  # a firewall page or a proxy error, not ByteRun
         return ProtocolError(f"ByteRun answered {status} with something that is not JSON", **common)
     if status >= 500:
@@ -120,6 +128,11 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
         return PermissionDeniedError(message, missing_scope=scope if isinstance(scope, str) else None, **common)
     if status == 404:
         return NotFoundError(message, **common)
+    if status == 410 and code == "EXECUTION_EXPIRED":
+        return ExecutionExpiredError(
+            message, reason=body.get("reason") if isinstance(body.get("reason"), str) else None,
+            execution_id=body.get("executionId") if isinstance(body.get("executionId"), str) else None,
+            final_status=body.get("status") if isinstance(body.get("status"), str) else None, **common)
     if status == 429:
         if code == "EXECUTION_BUSY":
             return ExecutionBusyError(message, retry_after_seconds=wait, **common)
@@ -129,7 +142,7 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
             return ProjectNotRunningError(message, status=body.get("status"), **common)
         if code == "AMBIGUOUS_PROJECT":
             return AmbiguousProjectError(message, **common)
-    if status in (400, 413, 415):
+    if status in (400, 413, 415, 422):
         return InvalidRequestError(message, code=code or None, **common)
     return ByteRunError(message, code=raw or "BYTERUN_ERROR", **common)
 
@@ -193,6 +206,11 @@ class ByteRun:
             raise _error_from(response)
         data = _json(response)
         return data if data is not None else {}
+
+    def _once(self, method: str, path: str, *, json: dict | None = None, headers: dict[str, str] | None = None,
+              timeout: float | None = None) -> httpx.Response:
+        """One request, no retry. A lost connection raises ConnectionFailedError (not sent) or ResponseLost (may have arrived)."""
+        return self._api.send(method, path, json=json, key=self._key, timeout=timeout, headers=headers)
 
     def _send(self, method: str, path: str, *, json: dict | None, safe: bool, timeout: float | None = None,
               executing: bool = False) -> httpx.Response:
@@ -310,12 +328,18 @@ class Project:
         return _STATUS_NAMES.get(state, state) if isinstance(state, str) else "STOPPING"
 
     def exec(self, code: str, *, timeout: float = 60, auto_start: bool = True, start_timeout: float = 300,
-             on_status: Callable[[str], None] | None = None) -> ExecResult:
+             on_status: Callable[[str], None] | None = None, cancel_on_interrupt: bool = True) -> ExecResult:
         """Run Python in the project's agent kernel. State persists between calls until the project stops.
 
-        ``timeout`` limits the run itself. Sent once and never blindly repeated: if the answer is lost you get
-        ExecutionOutcomeUnknownError, which does not tell you whether the code ran. The one exception is a
-        project that stopped between start and run: that is a definite "did not run" and is asked once more.
+        The call submits the run with an idempotency key made for this call, then waits for it, polling if it takes
+        longer than the server holds one request. Because the key is the same on every retry, a lost connection, a
+        rate limit or a 5xx is retried without ever running the code twice. ``timeout`` limits the run itself.
+
+        Ctrl-C asks the server to cancel the run (best effort; ``cancel_on_interrupt=False`` turns that off) and then
+        raises KeyboardInterrupt as usual, with a note saying whether the run may still be going.
+
+        ExecutionOutcomeUnknownError now means the run is genuinely unknown: the backend reported it LOST, or no answer
+        came back within the overall deadline. It carries the ``execution_id`` when there is one.
         """
         if not isinstance(code, str):
             raise TypeError("code must be a string")
@@ -323,22 +347,17 @@ class Project:
             raise ValueError("timeout must be a positive number of seconds")
         if auto_start:
             self.start(timeout=start_timeout, on_status=on_status)
-        for attempt in (1, 2):
-            response = self._submit(code, timeout)
-            if response.status_code == 200:
-                return _result(response)
-            error = _error_from(response, executing=True)
-            if isinstance(error, ProjectNotRunningError) and auto_start and attempt == 1:
-                if error.status == "WAITING_FOR_KERNEL":
-                    self._client._runtime.sleep(retry_after(response, 5.0))  # the project is up; its kernel is not yet
-                else:
-                    self.start(timeout=start_timeout, on_status=on_status)
-                continue
-            raise error
-        raise AssertionError("unreachable")  # pragma: no cover
+        key = str(uuid.uuid4())  # one per logical call: every retry below repeats it
+        run = _Run()
+        try:
+            return self._run(code, timeout, key, run, auto_start, start_timeout, on_status)
+        except KeyboardInterrupt as interrupt:
+            self._interrupted(interrupt, key, run, cancel_on_interrupt)
+            raise
 
     def exec_file(self, path: str | os.PathLike[str], *, timeout: float = 60, auto_start: bool = True,
-                  start_timeout: float = 300, on_status: Callable[[str], None] | None = None) -> ExecResult:
+                  start_timeout: float = 300, on_status: Callable[[str], None] | None = None,
+                  cancel_on_interrupt: bool = True) -> ExecResult:
         """Run one local ``.py`` file's text exactly as ``exec(text)`` would.
 
         Nothing else is uploaded: no imports, no neighbouring files, no directory, and the path is not sent.
@@ -347,11 +366,124 @@ class Project:
         Local problems raise before any request is made and before the project is started.
         """
         code = _read_source(path)
-        return self.exec(code, timeout=timeout, auto_start=auto_start, start_timeout=start_timeout, on_status=on_status)
+        return self.exec(code, timeout=timeout, auto_start=auto_start, start_timeout=start_timeout, on_status=on_status,
+                         cancel_on_interrupt=cancel_on_interrupt)
 
-    def _submit(self, code: str, timeout: float) -> httpx.Response:
-        return self._client._send("POST", f"/api/projects/{self.id}/exec", json={"code": code, "timeoutSeconds": timeout},
-                                  safe=False, timeout=timeout + _EXEC_GRACE_SECONDS, executing=True)
+    def _run(self, code: str, timeout: float, key: str, run: "_Run", auto_start: bool, start_timeout: float,
+             on_status: Callable[[str], None] | None) -> ExecResult:
+        rt = self._client._runtime
+        deadline = rt.monotonic() + timeout + _DEADLINE_SLACK
+        path = f"/api/projects/{self.id}/exec"
+        body = {"code": code, "timeoutSeconds": timeout, "waitSeconds": _SUBMIT_WAIT}
+        for attempt in (1, 2):
+            response = self._request("POST", path, body, key, _SUBMIT_WAIT, run)
+            if response.status_code in (200, 202):
+                break
+            error = _error_from(response, executing=True)
+            if isinstance(error, ProjectNotRunningError) and auto_start and attempt == 1:
+                if error.status == "WAITING_FOR_KERNEL":
+                    rt.sleep(retry_after(response, 5.0))  # the project is up; its kernel is not yet. Same key: the claim was withdrawn.
+                else:
+                    self.start(timeout=start_timeout, on_status=on_status)
+                continue
+            raise error
+        while response.status_code == 202:
+            data = _json(response)
+            run.execution_id = data.get("executionId") if isinstance(data, dict) and isinstance(data.get("executionId"), str) else None
+            if run.execution_id is None:
+                raise ExecutionOutcomeUnknownError("ByteRun answered 202 without an execution id", reason="bad_response",
+                                                   status_code=202)
+            if rt.monotonic() >= deadline:
+                raise ExecutionOutcomeUnknownError(
+                    f"the run was still going when the SDK stopped waiting; execution_id={run.execution_id}",
+                    reason="response_timeout", execution_id=run.execution_id)
+            pause = retry_after(response, 0.0)
+            if pause:
+                rt.sleep(pause)
+            response = self._request("GET", f"{path}/{run.execution_id}?waitSeconds={_POLL_WAIT}", None, key, _POLL_WAIT, run)
+            if response.status_code not in (200, 202):
+                raise _with_id(_error_from(response, executing=True), run)
+        if response.status_code != 200:
+            raise _error_from(response, executing=True)
+        return _final(response, run)
+
+    def _request(self, method: str, path: str, body: dict | None, key: str, wait: int, run: "_Run") -> httpx.Response:
+        """One call with up to three tries. Safe to repeat: the submit carries the idempotency key and a poll is a read."""
+        rt = self._client._runtime
+        headers = {"Idempotency-Key": key} if method == "POST" else None
+        for attempt in range(1, _SAFE_ATTEMPTS + 1):
+            last = attempt == _SAFE_ATTEMPTS
+            try:
+                response = self._client._once(method, path, json=body, headers=headers, timeout=wait + _HTTP_GRACE)
+            except ConnectionFailedError:
+                if last:
+                    raise
+                rt.sleep(1.0 * attempt + rt.jitter())
+                continue
+            except ResponseLost as lost:
+                if last:
+                    raise ExecutionOutcomeUnknownError(
+                        "no answer came back; the run may still be going" + (f" (execution_id={run.execution_id})" if run.execution_id else ""),
+                        reason=lost.reason, execution_id=run.execution_id) from None
+                rt.sleep(1.0 * attempt + rt.jitter())
+                continue
+            if not last and _retryable(response):
+                rt.sleep((retry_after(response, 1.0 * attempt) if "Retry-After" in response.headers else 1.0 * attempt) + rt.jitter())
+                continue
+            return response
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _interrupted(self, interrupt: KeyboardInterrupt, key: str, run: "_Run", cancel: bool) -> None:
+        sent = self._cancel(key) if cancel else False
+        who = f"execution {run.execution_id}" if run.execution_id else "the execution"
+        if sent:
+            note = f"ByteRun: {who} (idempotency key {key}): cancel requested; it stops at its next interrupt point."
+        elif cancel:
+            note = f"ByteRun: {who} (idempotency key {key}): the cancel could not be confirmed; the run may still be going."
+        else:
+            note = f"ByteRun: {who} (idempotency key {key}): not cancelled; the run continues on the server."
+        _log.warning(note)
+        if hasattr(interrupt, "add_note"):
+            interrupt.add_note(note)
+
+    def _cancel(self, key: str) -> bool:
+        """One best-effort cancel by idempotency key, short timeout, one retry. A second Ctrl-C abandons it."""
+        path = f"/api/projects/{self.id}/exec/cancel"
+        for _ in (1, 2):
+            try:
+                response = self._client._once("POST", path, headers={"Idempotency-Key": key}, timeout=_CANCEL_TIMEOUT)
+            except KeyboardInterrupt:
+                return False
+            except (ConnectionFailedError, ResponseLost):
+                continue
+            if response.status_code in (200, 202):
+                return True
+            if response.status_code < 500 and response.status_code != 429:
+                return False
+        return False
+
+
+@dataclass
+class _Run:
+    execution_id: str | None = None
+
+
+def _retryable(response: httpx.Response) -> bool:
+    """429, 502, 503 and 504 are tried again, except where the server says to stop or the state needs the caller's help."""
+    if response.status_code not in (429, 502, 503, 504):
+        return False
+    body = _json(response)
+    body = body if isinstance(body, dict) else {}
+    code = str(body.get("error", "")).upper()
+    if code == "EXECUTION_BUSY" or code == "KERNEL_NOT_READY" or body.get("dispatched") is False:
+        return False  # busy is for the caller to decide; a kernel that was never sent the code is handled by exec()
+    return True
+
+
+def _with_id(error: ByteRunError, run: _Run) -> ByteRunError:
+    if isinstance(error, ExecutionOutcomeUnknownError) and error.execution_id is None:
+        error.execution_id = run.execution_id
+    return error
 
 
 def _read_source(path: str | os.PathLike[str]) -> str:
@@ -376,11 +508,25 @@ def _read_source(path: str | os.PathLike[str]) -> str:
         raise InvalidSourceFileError("the file is not valid UTF-8") from None
 
 
-def _result(response: httpx.Response) -> ExecResult:
+def _final(response: httpx.Response, run: _Run) -> ExecResult:
+    """A 200 for an execution: a result, or one of the two answers that are not (LOST, result gone)."""
+    data = _json(response)
+    if isinstance(data, dict) and data.get("status") == "LOST":
+        raise ExecutionOutcomeUnknownError(
+            str(data.get("message") or "the backend restarted during this run; the code may or may not have finished"),
+            reason="lost", execution_id=run.execution_id or data.get("executionId"), status_code=200)
+    if isinstance(data, dict) and data.get("resultUnavailable") is True:
+        raise ExecutionExpiredError(
+            "the run finished but its result could not be stored", reason=str(data.get("reason") or "result_store_failed"),
+            execution_id=run.execution_id or data.get("executionId"), final_status=data.get("status"), status_code=200)
+    return _result(response, run)
+
+
+def _result(response: httpx.Response, run: _Run | None = None) -> ExecResult:
     data = _json(response)
     if not isinstance(data, dict) or not isinstance(data.get("status"), str):
         raise ExecutionOutcomeUnknownError("ByteRun answered 200 with a body that is not a result", reason="bad_response",
-                                           status_code=response.status_code)
+                                           execution_id=run.execution_id if run else None, status_code=response.status_code)
     error = data.get("error")
     outputs = [Output(str(o.get("kind", "")), dict(o.get("mime") or {}), bool(o.get("truncated")))
                for o in data.get("outputs") or [] if isinstance(o, dict)]
