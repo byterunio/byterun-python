@@ -3,8 +3,7 @@
 The official Python SDK for [ByteRun](https://byterun.io/), an AI infrastructure platform that
 provides execution environments for Python, SQL and AI agents.
 
-> **Early preview.** Version `0.0.x` is a preview: `byterun login`, and a first client that starts
-> a project and runs Python in it. The API may still change between `0.0.x` releases. Try ByteRun
+> **Early preview.** Version `0.0.x` is a preview: the API may still change between releases. Try ByteRun
 > in the [playground on byterun.io](https://byterun.io/), and follow the
 > [roadmap](https://byterun.io/roadmap) for what comes next.
 
@@ -70,6 +69,42 @@ with ByteRun() as client:
 `ByteRun()` finds a key in this order: the `api_key=` argument, then the `BYTERUN_API_KEY`
 environment variable, then the key `byterun login` saved. For CI, servers and containers, create a
 key in Settings, API keys on byterun.io and set `BYTERUN_API_KEY`.
+
+## Choosing the compute
+
+```python
+from byterun import ByteRun
+
+with ByteRun() as client:
+    project = client.project("training", template="deeplearning-gpu", flavor="gpu_starter")
+    print(project.template, project.flavor, project.template_version)
+```
+
+- `flavor` is the machine size (`"small"`, `"large"`, `"gpu_starter"`) and `template` the software image. Both are
+  optional and need a project name; leave them out for the default Python project on `small`. A GPU template on
+  its own gets its GPU flavor.
+- They apply when the project is created. An existing project is never changed: asking for different compute is a
+  `ConflictError` (`code="PROJECT_COMPUTE_MISMATCH"`).
+- GPU and large machines need a paid plan (`PlanLimitExceededError`, `reason="gpu_not_allowed"` or
+  `"flavor_not_allowed"`). Creating needs the key's `project:create` permission, which `byterun login` keys do not
+  include: create such a key in Settings.
+
+## Errors
+
+Every exception can be imported from `byterun`, and they all subclass `ByteRunError`.
+
+```python
+from byterun import ByteRun, ProjectStartFailedError
+
+with ByteRun() as client:
+    try:
+        client.project().start()
+    except ProjectStartFailedError as error:
+        print(error.crash_reason, error.retryable)   # for example: gpu_capacity_unavailable True
+```
+
+`crash_reason` is one of `gpu_capacity_unavailable`, `image_unavailable`, `jupyter_not_ready`,
+`too_many_starts`, `start_interrupted` or `launch_failed`; new ones may appear. A failed start is not billed.
 
 ## Files
 

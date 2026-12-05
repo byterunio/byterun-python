@@ -20,6 +20,7 @@ from byterun.errors import (
     AmbiguousProjectError,
     AuthenticationError,
     ByteRunError,
+    ConflictError,
     ExecutionBusyError,
     ExecutionExpiredError,
     ExecutionOutcomeUnknownError,
@@ -48,6 +49,8 @@ _log = logging.getLogger("byterun")
 _SAFE_ATTEMPTS = 3
 _POLL_START, _POLL_MAX = 2.0, 10.0
 _MAX_SOURCE_BYTES = 16 * 1024 * 1024  # exec_file reads the whole file into memory; the server's own limit is far lower
+
+_CATALOG_CODES = ("flavor_not_found", "template_not_found")
 
 _DEAD_KEY = {"API_KEY_REVOKED": "revoked", "API_KEY_EXPIRED": "expired"}  # anything else is passed through
 
@@ -136,12 +139,14 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
         return AuthenticationError(message, reason=_DEAD_KEY.get(code, raw),
                                    credential_source=response.extensions.get(_SOURCE_KEY), **common)
     if status == 402:
-        return PlanLimitExceededError(message, reason=body.get("reason") or raw, **common)
+        # ``limitReason`` names the limit (gpu_not_allowed, allowance_exhausted, ...); ``reason`` only the kind.
+        return PlanLimitExceededError(message, reason=body.get("limitReason") or body.get("reason") or raw, **common)
     if status == 403:
         scope = body.get("missing_scope") or body.get("missingScope")
         return PermissionDeniedError(message, missing_scope=scope if isinstance(scope, str) else None, **common)
     if status == 404:
-        return NotFoundError(message, **common)
+        # An unknown template or flavor keeps its own code, so it is not read as a missing project.
+        return NotFoundError(message, code=raw if raw in _CATALOG_CODES else None, **common)
     if status == 410 and code == "EXECUTION_EXPIRED":
         return ExecutionExpiredError(
             message, reason=body.get("reason") if isinstance(body.get("reason"), str) else None,
@@ -158,6 +163,8 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
             return ProjectNotRunningError(message, status=body.get("status"), **common)
         if code == "AMBIGUOUS_PROJECT":
             return AmbiguousProjectError(message, **common)
+        if code == "PROJECT_COMPUTE_MISMATCH":
+            return ConflictError(message, code=code, **common)
     if status in (400, 413, 415, 422):
         return InvalidRequestError(message, code=code or None, **common)
     return ByteRunError(message, code=raw or "BYTERUN_ERROR", **common)
@@ -200,21 +207,40 @@ class ByteRun:
         """What the key in use is: organization, permissions, projects, expiry, allowance. Asks every time."""
         return _identity.whoami(self)
 
-    def project(self, name: str | None = None, *, create: bool = True) -> "Project":
+    def project(self, name: str | None = None, *, create: bool = True, template: str | None = None,
+                flavor: str | None = None, template_version: str | None = None) -> "Project":
         """The key's default project, or the project called ``name``.
 
         With a name that does not exist yet and ``create=True`` (and the key's ``project:create`` permission) the
         project is created. Without a name nothing is ever created.
+
+        ``template`` (the software image), ``flavor`` (the machine size, for example ``"large"`` or ``"gpu_starter"``)
+        and ``template_version`` choose the compute of a project this call creates; ByteRun fills in what you leave out.
+        They need a name. An existing project is never changed: if it differs from what you ask for, that is a
+        ConflictError with ``code="PROJECT_COMPUTE_MISMATCH"``.
         """
+        asked = {key: value for key, value in
+                 (("template", template), ("flavor", flavor), ("template_version", template_version)) if value is not None}
+        for key, value in asked.items():
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{key} must be a non-empty string")
+        if asked and name is None:
+            raise ValueError("pass a project name to choose a template or flavor")
         body: dict[str, Any] = {}
         if name is not None:
             if not isinstance(name, str) or not name.strip():
                 raise ValueError("name must be a non-empty string")
-            body = {"name": name, "create": create}
+            body = {"name": name, "create": create, **asked}
         data = self._call("POST", "/api/agent/projects/resolve", json=body, safe=True)
         if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not _PROJECT_ID.fullmatch(data["id"]):
             raise ProtocolError("ByteRun answered the project lookup with something unexpected")
-        return Project(self, data["id"], str(data.get("name") or ""), str(data.get("slug") or ""), bool(data.get("created")))
+        compute = {key: data[key] if isinstance(data.get(key), str) else None
+                   for key in ("template", "flavor", "template_version")}
+        if any(compute[key] != value for key, value in asked.items()):
+            # A ByteRun that does not know these options ignores them: never hand back a machine that was not asked for.
+            raise ProtocolError(f"ByteRun did not confirm the compute asked for; check project {name!r} before using it")
+        return Project(self, data["id"], str(data.get("name") or ""), str(data.get("slug") or ""),
+                       bool(data.get("created")), **compute)
 
     # -- calls
 
@@ -291,23 +317,32 @@ class ByteRun:
 class Project:
     """A handle on one project. Holds no state; every method asks the server."""
 
-    def __init__(self, client: ByteRun, project_id: str, name: str, slug: str, created: bool) -> None:
+    def __init__(self, client: ByteRun, project_id: str, name: str, slug: str, created: bool, *,
+                 template: str | None = None, flavor: str | None = None, template_version: str | None = None) -> None:
         self._client = client
         self.id = project_id
         self.name = name  # as it was when project() was called
         self.slug = slug
         self.created = created
+        self.template = template  # the compute, as it was when project() was called
+        self.flavor = flavor
+        self.template_version = template_version
 
     def __repr__(self) -> str:
         return f"Project(id={self.id!r}, name={self.name!r})"
 
     def status(self) -> str:
         """One read: STOPPED, STOPPING, STARTING, READY, FAILED, CRASHED (an open set: new ones may appear)."""
+        return self._read()[0]
+
+    def _read(self) -> "tuple[str, dict]":
+        """The status, and why the start failed when ByteRun says."""
         data = self._client._call("GET", f"/api/projects/{self.id}", safe=True)
         state = data.get("status") if isinstance(data, dict) else None
         if not isinstance(state, str):
             raise ProtocolError("ByteRun answered the project status with something unexpected")
-        return _STATUS_NAMES.get(state, state)
+        failure = data.get("startFailure")
+        return _STATUS_NAMES.get(state, state), failure if isinstance(failure, dict) else {}
 
     def start(self, *, timeout: float = 300, on_status: Callable[[str], None] | None = None) -> str:
         """Start the project if needed and wait until it is READY. Safe to repeat. Spends plan allowance.
@@ -336,11 +371,11 @@ class Project:
                     note("READY")
                     return "READY"
                 note("STARTING")
-                state = self._poll_until_settled(deadline, delay, note)
+                state, failure = self._poll_until_settled(deadline, delay, note)
                 if state == "READY":
                     return "READY"
                 if state in ("FAILED", "CRASHED"):
-                    raise ProjectStartFailedError(f"the project ended in state {state} while starting")
+                    raise _start_failed(state, failure)
                 if state == "STOPPED" and not restarted:  # stopped under us once: ask again
                     restarted = True
                     continue
@@ -358,17 +393,17 @@ class Project:
                 continue
             raise _error_from(response)
 
-    def _poll_until_settled(self, deadline: float, delay: float, note: Callable[[str], None]) -> str:
+    def _poll_until_settled(self, deadline: float, delay: float, note: Callable[[str], None]) -> "tuple[str, dict]":
         rt = self._client._runtime
         while True:
             if rt.monotonic() >= deadline:
-                return "TIMEOUT"
+                return "TIMEOUT", {}
             rt.sleep(delay)
             delay = min(delay * 1.5, _POLL_MAX)
-            state = self.status()
+            state, failure = self._read()
             note(state)
             if state != "STARTING":
-                return state
+                return state, failure
 
     def upload(self, remote_path: str, data: "bytes | os.PathLike[str]", *, overwrite: bool = False) -> "UploadResult":
         """Store one file in the project's workspace. Needs the files permission; the project need not be running.
@@ -550,6 +585,18 @@ class Project:
 @dataclass
 class _Run:
     execution_id: str | None = None
+
+
+def _start_failed(state: str, failure: dict) -> ProjectStartFailedError:
+    reason = failure.get("code") if isinstance(failure.get("code"), str) else None
+    why = failure.get("message") if isinstance(failure.get("message"), str) else None
+    retryable = failure.get("retryable") if isinstance(failure.get("retryable"), bool) else None
+    message = f"the project ended in state {state} while starting"
+    if why:
+        message += f": {why}"
+    if reason:
+        message += f" ({reason})"
+    return ProjectStartFailedError(message, crash_reason=reason, retryable=retryable)
 
 
 def _retryable(response: httpx.Response) -> bool:
