@@ -21,6 +21,7 @@ from byterun.errors import (
     AuthenticationError,
     ByteRunError,
     ConflictError,
+    ConnectionExistsError,
     ExecutionBusyError,
     ExecutionExpiredError,
     ExecutionOutcomeUnknownError,
@@ -165,6 +166,8 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
             return AmbiguousProjectError(message, **common)
         if code == "PROJECT_COMPUTE_MISMATCH":
             return ConflictError(message, code=code, **common)
+        if code == "CONNECTION_EXISTS":
+            return ConnectionExistsError(message, **common)
     if status in (400, 413, 415, 422):
         return InvalidRequestError(message, code=code or None, **common)
     return ByteRunError(message, code=raw or "BYTERUN_ERROR", **common)
@@ -432,6 +435,22 @@ class Project:
     def connections(self) -> "list[Connection]":
         """The data connections this project may use: name and type."""
         return _data.connections(self._client, self.id)
+
+    def create_connection(self, name: str, type: str, *, coordinates: dict[str, str], username: str | None = None,
+                          credential: "str | dict | None" = None) -> "Connection":
+        """Add a data connection, private to this project. Needs the ``connections:write`` permission; write-only.
+
+        Meant for the application that sets a project up, not for an agent: give an agent only ``exec`` and ``sql``.
+        Nothing comes back but the name and type, and the credential is never shown in a message, ``repr`` or log.
+        ``coordinates`` is text to text (the port too: ``"5432"``); the keys depend on the type. ByteRun tries the
+        connection before saving it, and a connection it cannot use is not saved (``InvalidRequestError`` with
+        code ``CONNECTION_UNREACHABLE``).
+
+        Sent once and never repeated. A name that exists anywhere in the workspace raises ``ConnectionExistsError``.
+        If an answer is lost: the name in ``project.connections()`` means it was created; absent means unknown.
+        There is no update or delete here: change or remove a connection in the workspace's settings.
+        """
+        return _data.create_connection(self._client, self.id, name, type, coordinates, username, credential)
 
     def schema(self, connection: str) -> "Schema":
         """The schemas, tables and columns of one database connection, to write SQL without guessing."""

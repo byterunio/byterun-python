@@ -100,6 +100,15 @@ class ConflictError(ByteRunError):
     code = "CONFLICT"
 
 
+class ConnectionExistsError(ConflictError):
+    """A connection of this name already exists in the workspace, in this project or another one.
+
+    Names are unique across the workspace but ``Project.connections()`` lists only this project's, so a name missing
+    from that list does not prove the name is free. Nothing was created or changed."""
+
+    code = "CONNECTION_EXISTS"
+
+
 class AmbiguousProjectError(ByteRunError):
     code = "AMBIGUOUS_PROJECT"
 
