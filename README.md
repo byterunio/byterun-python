@@ -183,11 +183,41 @@ with ByteRun() as client:
     project.exec(f"df = byterun.load_result('{result.result_id}')")   # within about 10 minutes
 ```
 
-- Data connections are set up in ByteRun. The SDK sees their names and types, never hosts or credentials.
+- Data connections are set up in ByteRun. The SDK reads their names and types, never hosts or credentials.
 - SQL does not need the project to be running. A query the database refuses is a result with
   `ok == False` and `error`. A query is never repeated; if no answer comes back, `ServiceError` says
   it may have run.
 - Values are text. SQL `NULL` is `None`, and an empty string stays `""`.
+
+### Creating a connection (for the app that sets a project up)
+
+A key with the `connections:write` permission can add a data connection, private to its project. Give that key to
+the application that provisions the project, never to an agent: the agent keeps only `exec` and `sql`.
+
+```python
+import os
+from byterun import ByteRun, ConnectionExistsError
+
+with ByteRun(api_key=os.environ["PROVISIONER_KEY"]) as client:
+    project = client.project()
+    try:
+        project.create_connection(
+            "warehouse", "POSTGRES",
+            coordinates={"host": "db.example.com", "port": "5432", "database": "analytics"},  # text, port too
+            username="reader", credential=os.environ["WAREHOUSE_PASSWORD"],
+        )
+    except ConnectionExistsError:
+        ...   # the name is taken in this workspace (maybe by another project)
+```
+
+- Write-only: you get the name and type back, and the credential is never shown in a message or log.
+  ByteRun tries the connection before saving it; one it cannot use is not saved (`InvalidRequestError`,
+  code `CONNECTION_UNREACHABLE`). Only the manager of the project's workspace may add one.
+- Names are letters, digits and underscores, starting with a letter. They are unique across the whole workspace.
+- It is sent once and never repeated. If no answer comes back, a name in `project.connections()` means it was
+  created; a name that is missing means unknown (it may belong to another project), so check the workspace's data
+  connections in Settings.
+- There is no update or delete here. Change or remove a connection in Settings.
 
 ## What is my key?
 
