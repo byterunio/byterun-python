@@ -24,19 +24,57 @@ Available today: projects (start, stop, status), running Python code in them, up
 downloading files, SQL on your data connections, and checking what a key is. Planned, in no fixed
 order and subject to change: headless jobs, workflows and inference.
 
-## Installation
+## Quickstart
 
-Requires Python 3.10 or newer.
+You need a [ByteRun account](https://byterun.io/) and Python 3.10 or newer. Running code and starting projects
+needs an active trial or plan: once a free trial has ended, `exec()` and `start()` raise
+`PlanLimitExceededError`.
+
+**1. Install**
 
 ```bash
 pip install byterun
-```
-
-Check that it installed:
-
-```bash
 python -c "import byterun; print(byterun.__version__)"
 ```
+
+**2. Log in.** This opens your browser; approve the request and a key is saved on this machine.
+
+```bash
+byterun login
+byterun status        # shows the key, its permissions and your remaining compute hours
+```
+
+**3. Run code.** Save as `hello.py` and run `python hello.py`:
+
+```python
+from byterun import ByteRun
+
+with ByteRun() as client:
+    project = client.project()                  # the key's default project
+    print(project.exec("print(6 * 7)").stdout)  # 42
+```
+
+`exec()` starts the project if it is stopped and waits until it is ready. A Python exception comes back
+as a result, not a raised error: check `result.ok` and `result.error`.
+
+A running project uses your plan's compute hours and is never stopped for you: call `project.stop()` when you
+are done.
+
+### Authentication
+
+`ByteRun()` finds a key in this order: the `api_key=` argument, then the `BYTERUN_API_KEY`
+environment variable, then the key `byterun login` saved. For CI, servers and containers, create a
+key in Settings, API keys on byterun.io and set `BYTERUN_API_KEY`.
+
+Each feature needs a permission on the key:
+
+| Feature | Permission | In a `byterun login` key |
+| ------- | ---------- | ------------------------ |
+| `exec`, `exec_file` | `exec` | yes |
+| `start`, `stop`, `status` | `project:lifecycle` | yes |
+| SQL | `sql` | yes |
+| `upload`, `download` | `files` | yes (log in again with `byterun login --force` if you logged in before) |
+| Creating projects, choosing compute | `project:create` | no: create a key in Settings |
 
 ## Running code
 
@@ -44,16 +82,24 @@ python -c "import byterun; print(byterun.__version__)"
 from byterun import ByteRun
 
 with ByteRun() as client:
-    project = client.project()            # the key's default project
-    result = project.exec("x = 6 * 7; print(x)")
-    print(result.stdout)                  # 42
+    project = client.project()
+    project.exec("x = 6 * 7; print(x)")
     print(project.exec("print(x + 1)").stdout)  # 43: state is kept until the project stops
+    result = project.exec("1 / 0")
+    print(result.ok, result.status, result.error)   # a Python exception is a result
     project.stop()
 ```
 
 - `exec()` starts the project if it is stopped and waits until it is ready (`auto_start=False` to
   refuse instead). A Python exception or a timeout comes back as a result: check `result.ok`,
   `result.status` and `result.error`. Problems with the request itself raise `ByteRunError`.
+- `exec_file("script.py")` runs one local file's text as `exec(text)`; nothing else is uploaded.
+- `client.project("name")` picks a project by name, and creates it if the key may create projects.
+- `project.start()`, `project.stop()` and `project.status()` manage the project. `stop()` is never
+  done for you: a running project uses your plan's compute hours.
+
+### Reliability
+
 - A run is safe to wait for. `exec()` submits it with a key made for that call and polls until it
   finishes, so a dropped connection, a rate limit or a gateway error is retried without running your
   code twice. Only two cases are unknown: the backend restarted mid-run (`ExecutionOutcomeUnknownError`,
@@ -61,14 +107,7 @@ with ByteRun() as client:
   finished but its result is no longer stored, you get `ExecutionExpiredError`.
 - Ctrl-C asks ByteRun to cancel the run, then raises `KeyboardInterrupt` as usual with a note saying
   whether the run may still be going. `cancel_on_interrupt=False` leaves the run alone.
-- `exec_file("script.py")` runs one local file's text as `exec(text)`; nothing else is uploaded.
-- `client.project("name")` picks a project by name, and creates it if the key may create projects.
-- `project.start()`, `project.stop()` and `project.status()` manage the project. `stop()` is never
-  done for you: a running project uses your plan's compute hours.
 
-`ByteRun()` finds a key in this order: the `api_key=` argument, then the `BYTERUN_API_KEY`
-environment variable, then the key `byterun login` saved. For CI, servers and containers, create a
-key in Settings, API keys on byterun.io and set `BYTERUN_API_KEY`.
 
 ## Choosing the compute
 
@@ -108,17 +147,18 @@ with ByteRun() as client:
 
 ## Files
 
+Needs the `files` permission. A `byterun login` key has it; if you logged in before it was added, run
+`byterun login --force`. Files do not need the project to be running.
+
 ```python
-from pathlib import Path
 from byterun import ByteRun
 
 with ByteRun() as client:
     project = client.project()
-    project.upload("data/in.csv", Path("in.csv"))    # a Path is streamed from disk
-    project.upload("data/note.txt", b"hello")        # or pass the bytes
-    project.exec("open('out.txt', 'w').write(open('data/note.txt').read())")
-    project.download("out.txt", "out.txt")           # write a local file
-    content = project.download("out.txt")            # or get the bytes
+    project.upload("data/note.txt", b"hello", overwrite=True)   # pass bytes, or a pathlib.Path to stream from disk
+    project.exec("open('out.txt', 'w').write(open('data/note.txt').read().upper())")
+    print(project.download("out.txt"))                 # b'HELLO': the bytes
+    project.download("out.txt", "out.txt", overwrite=True)      # or write a local file
 ```
 
 - Paths are relative to the project's workspace, which is where your code runs. One file per call.
@@ -127,12 +167,14 @@ with ByteRun() as client:
 - Accepted types are common data, text, image and archive formats; notebooks, pickles and executables
   are refused. Size and storage limits depend on your plan (`PlanLimitExceededError` when storage is full).
   They are checked on uploads; files your code writes in the project are not capped by them.
-- The key needs the files permission. `byterun login` includes it; if you logged in before, run
-  `byterun login --force`. Files do not need the project to be running.
 
 ## SQL
 
+Connections are set up in ByteRun. List yours first, then use one of those names in place of `warehouse` below:
+
 ```python
+from byterun import ByteRun
+
 with ByteRun() as client:
     project = client.project()
     for connection in project.connections():
@@ -163,7 +205,6 @@ about to expire or when `BYTERUN_API_KEY` overrides your saved login.
 ## Logging in from the command line
 
 ```bash
-pip install byterun
 byterun login     # opens your browser; approve the request, and a key is saved on this machine
 byterun logout    # revokes this machine's key and deletes the saved credentials
 ```
@@ -186,14 +227,6 @@ file in a `0700` directory, and is never printed. The SDK talks to `https://api.
 > A key lets code run in your project's container with that project's privileges. ByteRun is not a
 > sandbox for untrusted code: treat the key like a password.
 
-## Naming
-
-| Where                  | Name             |
-| ---------------------- | ---------------- |
-| PyPI package           | `byterun`        |
-| Python import          | `byterun`        |
-| GitHub repository      | `byterun-python` |
-
 ## Feedback and contributions
 
 Questions, ideas and bug reports are welcome as
@@ -207,6 +240,14 @@ designed, so please open an issue to discuss before sending a large pull request
 - Roadmap: <https://byterun.io/roadmap>
 - PyPI: <https://pypi.org/project/byterun/>
 - Source: <https://github.com/byterunio/byterun-python>
+
+## Naming
+
+| Where                  | Name             |
+| ---------------------- | ---------------- |
+| PyPI package           | `byterun`        |
+| Python import          | `byterun`        |
+| GitHub repository      | `byterun-python` |
 
 ## License
 
