@@ -1,28 +1,14 @@
 # ByteRun Python SDK
 
-The official Python SDK for [ByteRun](https://byterun.io/), an AI infrastructure platform that
-provides execution environments for Python, SQL and AI agents.
+**Run Python code and AI agents on managed cloud infrastructure from your Python application.**
+
+The official Python SDK for [ByteRun](https://byterun.io/). ByteRun provides remote execution
+environments for Python, SQL and AI agents, so you can build your workloads instead of provisioning
+and managing the infrastructure they run on.
 
 > **Early preview.** Version `0.0.x` is a preview: the API may still change between releases. Try ByteRun
 > in the [playground on byterun.io](https://byterun.io/), and follow the
 > [roadmap](https://byterun.io/roadmap) for what comes next.
-
-## What is ByteRun?
-
-ByteRun gives developers managed environments to run code and AI agents without operating the
-infrastructure themselves. Today that covers Python, SQL and agent execution; the platform
-roadmap also includes headless jobs, workflows and inference. See the
-[platform overview](https://byterun.io/platform) for details.
-
-## What this SDK is for
-
-This SDK is meant to be the single Python entry point to ByteRun, so you can work with the
-platform from your own code, scripts and services. AI agent execution comes first; other
-platform capabilities will be added to the same package rather than split into separate ones.
-
-Available today: projects (start, stop, status), running Python code in them, uploading and
-downloading files, SQL on your data connections, and checking what a key is. Planned, in no fixed
-order and subject to change: headless jobs, workflows and inference.
 
 ## Quickstart
 
@@ -51,14 +37,25 @@ from byterun import ByteRun
 
 with ByteRun() as client:
     project = client.project()                  # the key's default project
-    print(project.exec("print(6 * 7)").stdout, end="")  # 42
+    result = project.exec('print("Hello from ByteRun!"); print(6 * 7)')
+    print(result.stdout, end="")                # Hello from ByteRun!  /  42
+    project.stop()                              # a running project uses compute hours
 ```
 
 `exec()` starts the project if it is stopped and waits until it is ready. A Python exception comes back
 as a result, not a raised error: check `result.ok` and `result.error`.
 
-A running project uses your plan's compute hours and is never stopped for you: call `project.stop()` when you
-are done.
+Leaving the `with` block only closes connections; it never stops the project, so call `project.stop()` yourself.
+
+### What this SDK is for
+
+This SDK is meant to be the single Python entry point to ByteRun, so you can work with the
+platform from your own code, scripts and services. AI agent execution comes first; other
+platform capabilities will be added to the same package rather than split into separate ones.
+
+Available today: projects (start, stop, status), running Python code in them, uploading and
+downloading files, SQL on your data connections, and checking what a key is. Planned, in no fixed
+order and subject to change: headless jobs, workflows and inference.
 
 ### Authentication
 
