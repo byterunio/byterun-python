@@ -4,9 +4,9 @@
 
 The official Python SDK for [ByteRun](https://byterun.io/). ByteRun provides remote execution
 environments for Python, SQL and AI agents, so you can build your workloads instead of provisioning
-and managing the infrastructure they run on.
+and managing the infrastructure they run on. See the [platform overview](https://byterun.io/platform).
 
-> **Early preview.** Version `0.0.x` is a preview: the API may still change between releases. Try ByteRun
+> **Early preview.** Version `0.0.7` is a preview: the API may still change between releases. Try ByteRun
 > in the [playground on byterun.io](https://byterun.io/), and follow the
 > [roadmap](https://byterun.io/roadmap) for what comes next.
 
