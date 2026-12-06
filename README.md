@@ -249,6 +249,6 @@ designed, so please open an issue to discuss before sending a large pull request
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE). Unless required by applicable law
+Copyright 2026 ByteRun. Licensed under the [Apache License, Version 2.0](LICENSE). Unless required by applicable law
 or agreed to in writing, the software is distributed on an "AS IS" basis, without warranties or
 conditions of any kind.
