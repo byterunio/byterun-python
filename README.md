@@ -51,7 +51,7 @@ from byterun import ByteRun
 
 with ByteRun() as client:
     project = client.project()                  # the key's default project
-    print(project.exec("print(6 * 7)").stdout)  # 42
+    print(project.exec("print(6 * 7)").stdout, end="")  # 42
 ```
 
 `exec()` starts the project if it is stopped and waits until it is ready. A Python exception comes back
@@ -84,9 +84,10 @@ from byterun import ByteRun
 with ByteRun() as client:
     project = client.project()
     project.exec("x = 6 * 7; print(x)")
-    print(project.exec("print(x + 1)").stdout)  # 43: state is kept until the project stops
+    print(project.exec("print(x + 1)").stdout, end="")  # 43: state is kept until the project stops
     result = project.exec("1 / 0")
-    print(result.ok, result.status, result.error)   # a Python exception is a result
+    print(result.ok, result.status)                 # False FAILED: a Python exception is a result
+    print(result.error.name, result.error.message)  # ZeroDivisionError division by zero
     project.stop()
 ```
 
