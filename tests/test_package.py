@@ -7,7 +7,7 @@ from pathlib import Path
 import byterun
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPECTED_VERSION = "0.0.6"
+EXPECTED_VERSION = "0.0.7"
 
 
 def test_import_and_version():
