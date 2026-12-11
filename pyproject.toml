@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "ByteRun" }]  # PLACEHOLDER: no contact email on purpose
 keywords = ["byterun", "sdk", "ai", "agents", "infrastructure", "execution", "python"]
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
