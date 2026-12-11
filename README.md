@@ -6,7 +6,7 @@ The official Python SDK for [ByteRun](https://byterun.io/). ByteRun provides rem
 environments for Python, SQL and AI agents, so you can build your workloads instead of provisioning
 and managing the infrastructure they run on. See the [platform overview](https://byterun.io/platform).
 
-> **Early preview.** Version `0.0.9` is a preview: the API may still change between releases. Try ByteRun
+> **Early preview.** Version `0.0.10` is a preview: the API may still change between releases. Try ByteRun
 > in the [playground on byterun.io](https://byterun.io/), and follow the
 > [roadmap](https://byterun.io/roadmap) for what comes next.
 
@@ -93,8 +93,32 @@ with ByteRun() as client:
   `result.status` and `result.error`. Problems with the request itself raise `ByteRunError`.
 - `exec_file("script.py")` runs one local file's text as `exec(text)`; nothing else is uploaded.
 - `client.project("name")` picks a project by name, and creates it if the key may create projects.
+  Pass `create=False` to get an error instead of a new project when the name does not exist (for
+  example, to catch a typo).
 - `project.start()`, `project.stop()` and `project.status()` manage the project. `stop()` is never
   done for you: a running project uses your plan's compute hours.
+
+### Timeouts and progress
+
+```python
+def show(status):
+    print("project is", status)
+
+result = project.exec(
+    "train()",
+    timeout=600,          # seconds the run itself may take (default 60)
+    start_timeout=120,    # seconds to wait for a stopped project to boot (default 300)
+    on_status=show,       # called with the project's status while it starts
+)
+```
+
+- `timeout` limits the run, not the boot. A run that exceeds it comes back as a result with
+  `result.ok == False`, not as an exception.
+- `start_timeout` limits how long `exec()`, `exec_file()` and `start()` wait for the project to
+  become ready. Running out of time raises `ProjectStartTimeoutError`; the start itself carries on, so
+  calling `start()` again keeps waiting.
+- `on_status` is optional and works on `exec()`, `exec_file()` and `start()`. Use it to show progress
+  during a cold start.
 
 ### Reliability
 
@@ -120,6 +144,7 @@ with ByteRun() as client:
 - `flavor` is the machine size (`"small"`, `"medium"`, `"gpu_starter"`) and `template` the software image. Both are
   optional and need a project name; leave them out for the default Python project on `small`. A GPU template on
   its own gets its GPU flavor.
+- `template_version` picks a version of the template image; leave it out and ByteRun chooses one.
 - They apply when the project is created. An existing project is never changed: asking for different compute is a
   `ConflictError` (`code="PROJECT_COMPUTE_MISMATCH"`).
 - GPU and `medium` machines need a paid plan (`PlanLimitExceededError`, `reason="gpu_not_allowed"` or
@@ -250,7 +275,9 @@ revoking one never affects another. You can see and revoke keys in Settings on b
 
 The key is stored in `~/.config/byterun/credentials.json` (or under `$XDG_CONFIG_HOME`), a `0600`
 file in a `0700` directory, and is never printed. The SDK talks to `https://api.byterun.io`; set
-`BYTERUN_API_URL` only to point at another deployment. A key is accepted on the API host only.
+`BYTERUN_API_URL` (or `ByteRun(base_url=...)`) only to point at another deployment. A key is accepted
+on the API host only. The key is looked up in this order: `ByteRun(api_key=...)`, `BYTERUN_API_KEY`,
+then the file `byterun login` saved; `client.credential_source` tells you which one was used.
 
 > A key lets code run in your project's container with that project's privileges. ByteRun is not a
 > sandbox for untrusted code: treat the key like a password.
