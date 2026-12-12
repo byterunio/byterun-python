@@ -224,9 +224,11 @@ with ByteRun() as client:
 ```
 
 - Data connections are set up in ByteRun. The SDK reads their names and types, never hosts or credentials.
-- **Read-only applies to `project.sql()` only.** Code you run with `project.exec()` can reach the same connection
-  with all the rights of its database user, including changing and deleting data. Connect with a database user that
-  has read access only, above all if an AI agent holds `exec`.
+- **Connections are read-only by default**, also for code you run with `project.exec()`: query them there with
+  `byterun.sql("warehouse", "SELECT ...")`, which returns a pandas DataFrame of at most 10,000 rows. A workspace
+  manager can allow direct connections for a connection, and then `exec` has all the rights of its database user,
+  including changing and deleting data. An API key cannot turn that on. Connect with a database user that has read
+  access only, above all if an AI agent holds `exec`.
 - SQL does not need the project to be running. A query the database refuses is a result with
   `ok == False` and `error`. A query is never repeated; if no answer comes back, `ServiceError` says
   it may have run.
