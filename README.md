@@ -224,6 +224,9 @@ with ByteRun() as client:
 ```
 
 - Data connections are set up in ByteRun. The SDK reads their names and types, never hosts or credentials.
+- **Read-only applies to `project.sql()` only.** Code you run with `project.exec()` can reach the same connection
+  with all the rights of its database user, including changing and deleting data. Connect with a database user that
+  has read access only, above all if an AI agent holds `exec`.
 - SQL does not need the project to be running. A query the database refuses is a result with
   `ok == False` and `error`. A query is never repeated; if no answer comes back, `ServiceError` says
   it may have run.
