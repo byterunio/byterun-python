@@ -6,7 +6,7 @@ The official Python SDK for [ByteRun](https://byterun.io/). ByteRun provides rem
 environments for Python, SQL and AI agents, so you can build your workloads instead of provisioning
 and managing the infrastructure they run on. See the [platform overview](https://byterun.io/platform).
 
-> **Early preview.** Version `0.0.10` is a preview: the API may still change between releases. Try ByteRun
+> **Early preview.** Version `0.0.11` is a preview: the API may still change between releases. Try ByteRun
 > in the [playground on byterun.io](https://byterun.io/), and follow the
 > [roadmap](https://byterun.io/roadmap) for what comes next.
 
@@ -124,9 +124,24 @@ result = project.exec(
 
 - A run is safe to wait for. `exec()` submits it with a key made for that call and polls until it
   finishes, so a dropped connection, a rate limit or a gateway error is retried without running your
-  code twice. Only two cases are unknown: the backend restarted mid-run (`ExecutionOutcomeUnknownError`,
-  `reason="lost"`) or nothing answered before the deadline. Both carry `execution_id`. If the run
+  code twice. If the SDK cannot tell whether the code ran, it raises `ExecutionOutcomeUnknownError`
+  instead of an error that would say "did not run": the backend restarted mid-run (`reason="lost"`),
+  nothing answered before the deadline, the run was accepted but reading its result failed
+  (`reason="poll_failed"`), or the answer to the submit was lost and every retry then failed
+  (`reason="submit_unconfirmed"`). The original error is its `__cause__`. If the run
   finished but its result is no longer stored, you get `ExecutionExpiredError`.
+- Handle an unknown outcome before you run the same work again. It carries `execution_id` (`None` only if
+  the server never named one) and `idempotency_key`, the key that call submitted under:
+
+  ```python
+  from byterun import ExecutionOutcomeUnknownError
+
+  try:
+      result = project.exec("charge_card(customer, 49)")
+  except ExecutionOutcomeUnknownError as unknown:
+      # The code may have run. Do not just call exec() again.
+      print(unknown.reason, unknown.execution_id, unknown.idempotency_key)
+  ```
 - Ctrl-C asks ByteRun to cancel the run, then raises `KeyboardInterrupt` as usual with a note saying
   whether the run may still be going. `cancel_on_interrupt=False` leaves the run alone.
 

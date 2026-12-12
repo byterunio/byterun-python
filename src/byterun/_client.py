@@ -486,6 +486,10 @@ class Project:
         run = _Run()
         try:
             return self._run(code, timeout, key, run, auto_start, start_timeout, on_status)
+        except ExecutionOutcomeUnknownError as unknown:
+            if unknown.idempotency_key is None:
+                unknown.idempotency_key = key
+            raise
         except KeyboardInterrupt as interrupt:
             self._interrupted(interrupt, key, run, cancel_on_interrupt)
             raise
@@ -521,7 +525,8 @@ class Project:
                 else:
                     self.start(timeout=start_timeout, on_status=on_status)
                 continue
-            raise error
+            # An earlier attempt's answer was lost, so the server may already hold this run: no "did not run" here.
+            raise _unknown_after(error, run, key, "submit_unconfirmed") if run.answer_lost else error
         while response.status_code == 202:
             data = _json(response)
             run.execution_id = data.get("executionId") if isinstance(data, dict) and isinstance(data.get("executionId"), str) else None
@@ -535,9 +540,13 @@ class Project:
             pause = retry_after(response, 0.0)
             if pause:
                 rt.sleep(pause)
-            response = self._request("GET", f"{path}/{run.execution_id}?waitSeconds={_POLL_WAIT}", None, key, _POLL_WAIT, run)
-            if response.status_code not in (200, 202):
-                raise _with_id(_error_from(response, executing=True), run)
+            try:
+                response = self._request("GET", f"{path}/{run.execution_id}?waitSeconds={_POLL_WAIT}", None, key, _POLL_WAIT, run)
+                if response.status_code not in (200, 202):
+                    raise _with_id(_error_from(response, executing=True), run)
+            except ByteRunError as error:
+                # The server accepted this run, so a failure to read its result never means "did not run".
+                raise _unknown_after(error, run, key, "poll_failed")
         if response.status_code != 200:
             raise _error_from(response, executing=True)
         return _final(response, run)
@@ -553,16 +562,18 @@ class Project:
                                               executing=True)
             except ExecutionOutcomeUnknownError as error:
                 raise _with_id(error, run)
-            except ConnectionFailedError:
+            except ConnectionFailedError as failed:
                 if last:
-                    raise
+                    raise _unknown_after(failed, run, key, "submit_unconfirmed") if run.answer_lost else failed
                 rt.sleep(1.0 * attempt + rt.jitter())
                 continue
             except ResponseLost as lost:
+                run.answer_lost = True
                 if last:
                     raise ExecutionOutcomeUnknownError(
                         "no answer came back; the run may still be going" + (f" (execution_id={run.execution_id})" if run.execution_id else ""),
-                        reason=lost.reason, execution_id=run.execution_id, request_id=lost.request_id) from None
+                        reason=lost.reason, execution_id=run.execution_id, idempotency_key=key,
+                        request_id=lost.request_id) from None
                 rt.sleep(1.0 * attempt + rt.jitter())
                 continue
             if not last and _retryable(response):
@@ -604,6 +615,29 @@ class Project:
 @dataclass
 class _Run:
     execution_id: str | None = None
+    answer_lost: bool = False  # an attempt may have reached the server although its answer never came back
+
+
+def _unknown_after(error: ByteRunError, run: _Run, key: str, reason: str) -> ByteRunError:
+    """The server has accepted this run, or may have. Turn an error that normally means "did not run" into "unknown".
+
+    The original error stays as __cause__. An error that is already definite is returned as it is: an unknown outcome
+    (given the id and key if it lacks them), an expired result (it ran), or a 404 for the run's own id.
+    """
+    if isinstance(error, ExecutionOutcomeUnknownError):
+        if error.execution_id is None:
+            error.execution_id = run.execution_id
+        if error.idempotency_key is None:
+            error.idempotency_key = key
+        return error
+    if isinstance(error, (ExecutionExpiredError, NotFoundError)):
+        return error
+    where = f"execution_id={run.execution_id}" if run.execution_id else f"idempotency key {key}"
+    unknown = ExecutionOutcomeUnknownError(
+        f"{error.message}; the run may have started and may still be going ({where})", reason=reason,
+        execution_id=run.execution_id, idempotency_key=key, status_code=error.status_code, request_id=error.request_id)
+    unknown.__cause__ = error
+    return unknown
 
 
 def _start_failed(state: str, failure: dict) -> ProjectStartFailedError:

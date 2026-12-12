@@ -8,8 +8,8 @@ import pytest
 
 from byterun import ByteRun
 from byterun.errors import (
-    ConnectionFailedError, ExecutionBusyError, ExecutionExpiredError, ExecutionOutcomeUnknownError,
-    InvalidRequestError, NotFoundError, ProjectNotRunningError, RateLimitedError,
+    AuthenticationError, ConnectionFailedError, ExecutionBusyError, ExecutionExpiredError, ExecutionOutcomeUnknownError,
+    InvalidRequestError, NotFoundError, ProjectNotRunningError, ProtocolError, RateLimitedError,
 )
 
 from conftest import KEY, json_response
@@ -175,6 +175,71 @@ def test_a_poll_5xx_names_the_execution(project, harness):
     with pytest.raises(ExecutionOutcomeUnknownError) as raised:
         project.exec("slow()")
     assert raised.value.execution_id == EID
+
+
+# An accepted run exists on the server, so no failure to read its result may say "did not run".
+
+def _accepted_then(harness, answer):
+    harness.api.routes[EXEC] = json_response(202, ACCEPTED)
+    harness.api.routes[GET] = answer
+
+
+@pytest.mark.parametrize("answer,cause,status", [
+    (httpx.ConnectError("down"), ConnectionFailedError, None),
+    (json_response(429, {"error": "RATE_LIMITED"}), RateLimitedError, 429),
+    (json_response(401, {"error": "API_KEY_EXPIRED"}), AuthenticationError, 401),
+    (httpx.Response(403, text="<html>blocked</html>"), ProtocolError, 403),
+])
+def test_a_poll_failure_after_the_run_was_accepted_is_unknown_with_the_id_and_key(project, harness, answer, cause, status):
+    _accepted_then(harness, answer)
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        project.exec("charge_card()")
+    error = raised.value
+    assert error.reason == "poll_failed"
+    assert error.execution_id == EID
+    assert error.idempotency_key == harness.api.keys_for(EXEC)[0]
+    assert isinstance(error.__cause__, cause)
+    assert error.status_code == status
+    assert EID in str(error)
+    assert harness.api.count(EXEC) == 1  # never resubmitted
+
+
+def test_a_poll_failure_keeps_the_original_reason_on_the_cause(project, harness):
+    _accepted_then(harness, json_response(401, {"error": "API_KEY_EXPIRED"}))
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        project.exec("charge_card()")
+    assert raised.value.__cause__.reason == "expired"
+
+
+@pytest.mark.parametrize("second,cause", [
+    (httpx.ConnectError("down"), ConnectionFailedError),
+    (json_response(429, {"error": "RATE_LIMITED"}), RateLimitedError),
+])
+def test_a_submit_whose_answer_was_lost_then_fails_is_unknown_with_the_key_only(project, harness, second, cause):
+    harness.api.routes[EXEC] = [httpx.ReadTimeout("lost"), second]
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        project.exec("charge_card()")
+    error = raised.value
+    assert error.reason == "submit_unconfirmed"
+    assert error.execution_id is None
+    assert error.idempotency_key == harness.api.keys_for(EXEC)[0]
+    assert len(set(harness.api.keys_for(EXEC))) == 1  # every attempt used the same key
+    assert isinstance(error.__cause__, cause)
+    assert error.idempotency_key in str(error)
+
+
+def test_a_connection_that_never_opened_is_still_a_definite_no(project, harness):
+    harness.api.routes[EXEC] = httpx.ConnectError("down")
+    with pytest.raises(ConnectionFailedError):
+        project.exec("charge_card()")
+
+
+def test_every_unknown_outcome_carries_the_key(project, harness):
+    harness.api.routes[EXEC] = json_response(202, ACCEPTED, headers=H2)
+    harness.api.routes[GET] = json_response(202, ACCEPTED, headers={"Retry-After": "30"})
+    with pytest.raises(ExecutionOutcomeUnknownError) as raised:
+        project.exec("slow()", timeout=60)
+    assert raised.value.idempotency_key == harness.api.keys_for(EXEC)[0]
 
 
 def test_the_overall_deadline_ends_the_wait(project, harness):
