@@ -2,8 +2,11 @@
 
 "Did my code run?" is answered by the type: ExecutionBusyError, RateLimitedError, AuthenticationError,
 PermissionDeniedError, NotFoundError, PlanLimitExceededError, InvalidRequestError, ProjectError,
-ConflictError, ConnectionFailedError and ConfigurationError all mean no. ExecutionOutcomeUnknownError means we do not
-know. ExecutionExpiredError means it ran and the result is gone. An ExecResult means it ran.
+ConflictError, ConnectionFailedError and ConfigurationError all mean no, as long as exec() raises them before the
+server could have accepted the run. Once a run has been accepted, or an answer to the submit was lost, exec() raises
+ExecutionOutcomeUnknownError instead, whatever went wrong afterwards (the original error is its __cause__).
+ExecutionOutcomeUnknownError means we do not know. ExecutionExpiredError means it ran and the result is gone.
+An ExecResult means it ran.
 """
 
 from __future__ import annotations
@@ -185,11 +188,12 @@ class ExecutionOutcomeUnknownError(ByteRunError):
     code = "OUTCOME_UNKNOWN"
 
     def __init__(self, message: str = "", *, reason: str | None = None, kernel_restarted: bool | None = None,
-                 execution_id: str | None = None, **kw) -> None:
+                 execution_id: str | None = None, idempotency_key: str | None = None, **kw) -> None:
         super().__init__(message, **kw)
         self.reason = reason
         self.kernel_restarted = kernel_restarted
-        self.execution_id = execution_id
+        self.execution_id = execution_id  # None if the server never said one; use idempotency_key then
+        self.idempotency_key = idempotency_key  # the key this exec() call submitted under
 
 
 class ExecutionExpiredError(ByteRunError):
