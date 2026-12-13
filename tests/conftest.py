@@ -126,6 +126,7 @@ class Harness:
 def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # what Path.home() reads on Windows
     monkeypatch.delenv("BYTERUN_API_KEY", raising=False)
     monkeypatch.delenv("BYTERUN_API_URL", raising=False)
     return tmp_path

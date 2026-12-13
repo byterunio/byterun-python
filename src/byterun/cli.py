@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 
 import byterun
@@ -51,4 +52,21 @@ def main(argv: list[str] | None = None, runtime: Runtime | None = None) -> int:
 
 
 def run() -> None:
+    _show_what_the_console_can()
+    _treat_ctrl_break_as_ctrl_c()
     sys.exit(main())
+
+
+def _treat_ctrl_break_as_ctrl_c() -> None:
+    """On Windows, Ctrl-Break would otherwise kill the process with no message and exit code 0xC000013A; this way
+    it is "interrupted" and exit code 130, as with Ctrl-C."""
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
+
+
+def _show_what_the_console_can() -> None:
+    """An organization or project name a console cannot show (Windows cp1252 / cp437 with output redirected)
+    is printed with '?' in its place, not as a UnicodeEncodeError traceback."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")

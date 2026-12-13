@@ -41,9 +41,8 @@ class UploadResult:
 
 
 def upload(client, project_id: str, remote_path: str, data, overwrite: bool) -> UploadResult:
-    _check_remote(remote_path)
+    params = {"path": _workspace_path(remote_path), "overwrite": "true" if overwrite else "false"}
     body = _source(data)
-    params = {"path": remote_path, "overwrite": "true" if overwrite else "false"}
     rt = client._runtime
     for attempt in range(1, _SAFE_ATTEMPTS + 1):
         last = attempt == _SAFE_ATTEMPTS
@@ -76,13 +75,13 @@ def upload(client, project_id: str, remote_path: str, data, overwrite: bool) -> 
 
 
 def download(client, project_id: str, remote_path: str, to, overwrite: bool):
-    _check_remote(remote_path)
+    params = {"path": _workspace_path(remote_path)}
     target = None if to is None else _target(to, overwrite)
     rt = client._runtime
     for attempt in range(1, _SAFE_ATTEMPTS + 1):
         last = attempt == _SAFE_ATTEMPTS
         try:
-            with client._stream("GET", _url(project_id), params={"path": remote_path}, timeout=_TRANSFER_TIMEOUT) as response:
+            with client._stream("GET", _url(project_id), params=params, timeout=_TRANSFER_TIMEOUT) as response:
                 if response.status_code == 200:
                     return _read(response) if target is None else _save(response, target, overwrite)
                 response.read()
@@ -107,14 +106,16 @@ def _url(project_id: str) -> str:
     return f"/api/projects/{project_id}/files/blob"
 
 
-def _check_remote(path: str) -> None:
-    """A workspace-relative path with ``/`` between names. The server checks again; this only fails faster and clearer."""
+def _workspace_path(path: str) -> str:
+    """The path as the server takes it: relative to the workspace, ``/`` between names. A Windows-style ``\\`` is
+    read as ``/`` (``data\\in.csv`` is ``data/in.csv``). The server checks again; this only fails faster and clearer."""
     if not isinstance(path, str):
         raise TypeError("remote_path must be a string")
     parts = path.replace("\\", "/").split("/")
     if not path.strip() or any(part in ("", ".", "..") for part in parts):
         raise InvalidRequestError("remote_path must be a file path relative to the project's workspace, without '.' or '..'",
                                   code="INVALID_PATH")
+    return "/".join(parts)
 
 
 def _source(data) -> Callable[[], tuple]:
@@ -214,7 +215,17 @@ def _save(response: httpx.Response, target: Path, overwrite: bool) -> Path:
         _check_length(response, received)
         if target.exists() and not overwrite:  # it appeared while we were downloading
             raise FileExistsError(f"{target} already exists; pass overwrite=True to replace it")
-        os.replace(temporary, target)
+        _replace(temporary, target)
         return target
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _replace(temporary: Path, target: Path) -> None:
+    """Put the downloaded file in place. On Windows a target another program has open, or a read-only one, cannot
+    be replaced: say so about the user's file, not about our temporary one."""
+    try:
+        os.replace(temporary, target)
+    except PermissionError as error:
+        raise PermissionError(error.errno, f"{target} cannot be replaced; close any program that has it open "
+                                           "or clear its read-only flag, then try again") from None

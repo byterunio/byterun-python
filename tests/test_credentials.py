@@ -94,6 +94,26 @@ def test_unwritable_directory_is_a_store_error(tmp_path, monkeypatch):
         store.save(credential())
 
 
+def deny(*args, **kwargs):
+    raise PermissionError(13, "Access is denied")
+
+
+def test_a_file_held_open_elsewhere_says_what_to_do_and_keeps_the_old_one(monkeypatch):
+    store.save(credential())
+    monkeypatch.setattr(os, "replace", deny)  # Windows: antivirus or a second byterun has the file open
+    with pytest.raises(CredentialStoreError, match="close any program that has it open"):
+        store.save(credential(key_id="new"))
+    assert store.load().key_id == credential().key_id
+    assert [p.name for p in credentials_path().parent.iterdir()] == ["credentials.json"]
+
+
+def test_a_file_that_cannot_be_deleted_says_what_to_do(monkeypatch):
+    store.save(credential())
+    monkeypatch.setattr(type(credentials_path()), "unlink", deny)
+    with pytest.raises(CredentialStoreError, match="read-only"):
+        store.delete()
+
+
 @pytest.mark.parametrize("text", ["not json", "[]", '{"version": 1}', '{"version": 2, "api_key": "x"}'])
 def test_corrupt_or_unknown_version_is_refused(text):
     path = credentials_path()
