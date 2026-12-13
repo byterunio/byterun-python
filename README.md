@@ -12,7 +12,8 @@ and managing the infrastructure they run on. See the [platform overview](https:/
 
 ## Quickstart
 
-You need a [ByteRun account](https://byterun.io/) and Python 3.10 or newer. Running code and starting projects
+You need a [ByteRun account](https://byterun.io/) and Python 3.10 or newer, on macOS, Linux or Windows
+([notes for Windows](#windows)). Running code and starting projects
 needs an active trial or plan: once a free trial has ended, `exec()` and `start()` raise
 `PlanLimitExceededError`.
 
@@ -293,14 +294,39 @@ revoking one never affects another. You can see and revoke keys in Settings on b
 - `byterun logout --local-only` only deletes the local file; the key stays valid until revoked.
 - Exit codes: `0` success, `1` failure (denied, expired, network), `2` usage error, `130` Ctrl+C.
 
-The key is stored in `~/.config/byterun/credentials.json` (or under `$XDG_CONFIG_HOME`), a `0600`
-file in a `0700` directory, and is never printed. The SDK talks to `https://api.byterun.io`; set
+The key is stored in `~/.config/byterun/credentials.json` (or under `$XDG_CONFIG_HOME`) and is never
+printed. On macOS and Linux it is a `0600` file in a `0700` directory. On Windows the file is
+`C:\Users\<you>\.config\byterun\credentials.json` and gets your profile folder's permissions: you,
+SYSTEM and administrators can read it, other standard users cannot. The SDK talks to `https://api.byterun.io`; set
 `BYTERUN_API_URL` (or `ByteRun(base_url=...)`) only to point at another deployment. A key is accepted
 on the API host only. The key is looked up in this order: `ByteRun(api_key=...)`, `BYTERUN_API_KEY`,
 then the file `byterun login` saved; `client.credential_source` tells you which one was used.
 
 > A key lets code run in your project's container with that project's privileges. ByteRun is not a
 > sandbox for untrusted code: treat the key like a password.
+
+## Windows
+
+The SDK and the `byterun` command work on Windows 10 and 11 in PowerShell, cmd.exe and Windows Terminal,
+installed with `pip` in a virtual environment (`.venv\Scripts\Activate.ps1` or `activate.bat`) or with
+`pipx`. Differences from macOS and Linux:
+
+- **Credentials file:** protected by your profile folder's permissions, not by `0600` (see above). If you set
+  `XDG_CONFIG_HOME` to a shared folder, other users of that folder may be able to read the key.
+- **A file another program has open** (an antivirus scan, Excel, a second `byterun`) cannot be replaced on
+  Windows. `byterun login` and `download(..., overwrite=True)` then fail with a message saying so: close the
+  program and try again.
+- **Remote paths** may use `\`: `upload("data\\in.csv", ...)` stores `data/in.csv`.
+- **`exec_file()`** sends the file with `\n` line endings, as Python itself reads it.
+- **Ctrl+Break** stops `byterun login` like Ctrl+C (exit code `130`).
+- **Tracebacks** in `ExecError.traceback` keep the kernel's colour codes. Windows Terminal shows colours;
+  cmd.exe and Windows PowerShell 5.1 may show the codes as text.
+- **Paths longer than 260 characters** work only if
+  [long paths are enabled](https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation)
+  in Windows.
+- **Company proxies:** `HTTPS_PROXY` is honoured. The SDK trusts the certificates that come with Python's
+  `certifi` package, not the Windows certificate store: behind a proxy that inspects TLS, set `SSL_CERT_FILE`
+  to a file holding your company's root certificate.
 
 ## Feedback and contributions
 
