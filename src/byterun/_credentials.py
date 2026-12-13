@@ -1,4 +1,5 @@
-"""The credentials file: version 1, 0600 in a 0700 directory, written atomically, never printed."""
+"""The credentials file: version 1, written atomically, never printed. 0600 in a 0700 directory on macOS and Linux;
+on Windows it keeps the permissions of the profile folder it is in (the user, SYSTEM and administrators)."""
 
 from __future__ import annotations
 
@@ -76,7 +77,7 @@ def load() -> Credential | None:
 
 
 def save(credential: Credential) -> None:
-    """Write the credential: temp file (0600) in the same directory, fsync, then rename over the old one."""
+    """Write the credential: temp file (0600 on macOS and Linux) in the same directory, fsync, then rename over it."""
     path = credentials_path()
     temp = None
     try:
@@ -97,7 +98,7 @@ def save(credential: Credential) -> None:
                 os.unlink(temp)
             except OSError:
                 pass
-        raise _fail(path, f"cannot be written ({error.strerror or error})") from None
+        raise _fail(path, f"cannot be written ({error.strerror or error}){_remedy(error)}") from None
 
 
 def delete() -> bool:
@@ -108,5 +109,13 @@ def delete() -> bool:
     except FileNotFoundError:
         return False
     except OSError as error:
-        raise _fail(path, f"cannot be deleted ({error.strerror})") from None
+        raise _fail(path, f"cannot be deleted ({error.strerror}){_remedy(error)}") from None
     return True
+
+
+def _remedy(error: OSError) -> str:
+    """What the user can do about a refused write or delete. On Windows a file another program has open, or one
+    marked read-only, cannot be replaced or removed."""
+    if not isinstance(error, PermissionError):
+        return ""
+    return "; close any program that has it open (another byterun, an antivirus scan), clear its read-only flag, then try again"
