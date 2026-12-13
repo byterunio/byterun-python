@@ -434,9 +434,18 @@ def test_a_syntax_error_is_not_checked_locally(running, harness, tmp_path):
     assert sent_code(harness) == "def (:\n"
 
 
+def test_windows_and_old_mac_line_endings_are_sent_as_python_reads_them(running, harness, tmp_path):
+    (tmp_path / "crlf.py").write_bytes(b"x = 1\r\ns = '''a\r\nb'''\rprint(x)\r\n")
+    running.exec_file(tmp_path / "crlf.py")
+    assert sent_code(harness) == "x = 1\ns = '''a\nb'''\nprint(x)\n"
+
+
 def test_a_symlink_is_followed(running, harness, tmp_path):
     (tmp_path / "real.py").write_text("y = 2")
-    (tmp_path / "link.py").symlink_to(tmp_path / "real.py")
+    try:
+        (tmp_path / "link.py").symlink_to(tmp_path / "real.py")
+    except OSError as error:  # Windows without Developer Mode or admin rights cannot make symlinks
+        pytest.skip(f"cannot create a symlink here: {error.strerror}")
     running.exec_file(tmp_path / "link.py")
     assert sent_code(harness) == "y = 2"
 

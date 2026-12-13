@@ -687,9 +687,15 @@ def _read_source(path: str | os.PathLike[str]) -> str:
     if len(data) > _MAX_SOURCE_BYTES:
         raise too_big
     try:
-        return data.decode("utf-8-sig")  # a UTF-8 byte order mark is dropped
+        text = data.decode("utf-8-sig")  # a UTF-8 byte order mark is dropped
     except UnicodeDecodeError:
         raise InvalidSourceFileError("the file is not valid UTF-8") from None
+    return _as_python_reads_it(text)
+
+
+def _as_python_reads_it(source: str) -> str:
+    """Line endings as `python file.py` sees them: Windows (\\r\\n) and old Mac (\\r) endings become \\n."""
+    return source.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _final(response: httpx.Response, run: _Run) -> ExecResult:
