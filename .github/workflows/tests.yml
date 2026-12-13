@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   test:
+    # Linux jobs keep the names branch protection requires ("test (3.10)" ...); Windows jobs get their own.
+    name: ${{ matrix.os == 'ubuntu-latest' && format('test ({0})', matrix.python-version) || format('test (windows, {0})', matrix.python-version) }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
