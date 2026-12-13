@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ssl
 from contextlib import contextmanager
 from typing import Iterator
 from urllib.parse import urlsplit
@@ -44,7 +45,7 @@ class Api:
             return self._client.request(method, path, json=json, headers=headers)
         except httpx.HTTPError as error:
             # The error text can name the URL; it never carries the key or the body.
-            raise ConnectionFailedError(f"cannot reach ByteRun at {self.host} ({type(error).__name__})") from None
+            raise _unreachable(self.host, error, detail=f" ({type(error).__name__})") from None
 
     def send(self, method: str, path: str, *, json: dict | None = None, key: str | None = None,
              timeout: float | None = None, headers: dict[str, str] | None = None, params: dict | None = None,
@@ -66,8 +67,8 @@ class Api:
     def _sending(self) -> Iterator[None]:
         try:
             yield
-        except _NOT_SENT:
-            raise ConnectionFailedError(f"cannot reach ByteRun at {self.host}") from None
+        except _NOT_SENT as error:
+            raise _unreachable(self.host, error) from None
         except httpx.TimeoutException:
             raise ResponseLost("response_timeout") from None
         except httpx.HTTPError:
@@ -75,6 +76,22 @@ class Api:
 
     def close(self) -> None:
         self._client.close()
+
+
+def _unreachable(host: str, error: BaseException, detail: str = "") -> ConnectionFailedError:
+    if _is_untrusted_certificate(error):
+        return ConnectionFailedError(
+            f"cannot reach ByteRun at {host}: its TLS certificate is not trusted on this machine. Behind a company "
+            "proxy that inspects TLS? Set SSL_CERT_FILE to a file holding your company's root certificate")
+    return ConnectionFailedError(f"cannot reach ByteRun at {host}{detail}")
+
+
+def _is_untrusted_certificate(error: BaseException | None) -> bool:
+    while error is not None:
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
 
 
 def _authorized(key: str | None, headers: dict[str, str] | None) -> dict[str, str] | None:
