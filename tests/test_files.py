@@ -94,6 +94,14 @@ def test_a_path_outside_the_workspace_is_refused_locally(project, harness, bad):
     assert harness.api.paths() == [RESOLVE]
 
 
+def test_a_windows_style_remote_path_is_sent_with_forward_slashes(project, harness):
+    harness.api.routes[PUT] = json_response(201, STORED)
+    harness.api.routes[GET] = file_response()
+    project.upload("data\\in.csv", DATA)
+    project.download("data\\out.txt")
+    assert [r.url.params["path"] for r in harness.api.sent[1:]] == ["data/in.csv", "data/out.txt"]
+
+
 @pytest.mark.parametrize("status, body, error, check", [
     (409, {"error": "conflict", "message": "A file already exists at in.csv"}, ConflictError, lambda e: e.code == "CONFLICT"),
     (413, {"error": "STORAGE_LIMIT_REACHED", "message": "Storage limit reached"}, PlanLimitExceededError,
@@ -204,6 +212,20 @@ def test_an_existing_local_file_is_kept_unless_overwrite(project, harness, tmp_p
     assert target.read_bytes() == b"mine" and harness.api.count(GET) == 0
     project.download("in.csv", target, overwrite=True)
     assert target.read_bytes() == DATA
+
+
+def test_a_target_another_program_holds_open_says_what_to_do_and_is_kept(project, harness, tmp_path, monkeypatch):
+    harness.api.routes[GET] = file_response()
+    target = tmp_path / "copy.csv"
+    target.write_bytes(b"mine")
+
+    def refuse(*args):
+        raise PermissionError(13, "Access is denied")  # Windows: the file is open in Excel, say
+    monkeypatch.setattr(os, "replace", refuse)
+
+    with pytest.raises(PermissionError, match=r"copy\.csv cannot be replaced; close any program that has it open"):
+        project.download("in.csv", target, overwrite=True)
+    assert target.read_bytes() == b"mine" and os.listdir(tmp_path) == ["copy.csv"]
 
 
 def test_a_bad_local_target_fails_before_any_request(project, harness, tmp_path):
