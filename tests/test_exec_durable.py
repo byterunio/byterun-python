@@ -460,3 +460,18 @@ def test_a_cancel_sends_its_own_request_id(project, harness):
         project.exec("slow()")
     (cancel_id,) = harness.api.ids_for(CANCEL)
     assert cancel_id and cancel_id not in harness.api.ids_for(EXEC)
+
+
+def test_exec_makes_its_waiting_calls_through_the_runtime(project, harness):
+    """So that on Windows they run where Ctrl+C can stop the wait (be#1065)."""
+    waited = []
+
+    def recording(call):
+        waited.append(call)
+        return call()
+
+    harness.runtime.interruptible = recording
+    harness.api.routes[EXEC] = json_response(202, ACCEPTED)
+    harness.api.routes[GET] = json_response(200, DONE)
+    project.exec("1")
+    assert len(waited) == 2  # the submit and the poll
