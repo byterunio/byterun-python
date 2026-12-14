@@ -558,8 +558,8 @@ class Project:
         for attempt in range(1, _SAFE_ATTEMPTS + 1):
             last = attempt == _SAFE_ATTEMPTS
             try:
-                response = self._client._once(method, path, json=body, headers=headers, timeout=wait + _HTTP_GRACE,
-                                              executing=True)
+                response = rt.interruptible(lambda: self._client._once(
+                    method, path, json=body, headers=headers, timeout=wait + _HTTP_GRACE, executing=True))
             except ExecutionOutcomeUnknownError as error:
                 raise _with_id(error, run)
             except ConnectionFailedError as failed:
