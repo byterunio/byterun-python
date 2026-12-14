@@ -42,7 +42,7 @@ from byterun.errors import (
     ServiceError,
 )
 
-__version__ = "0.0.12"
+__version__ = "0.0.13"
 
 __all__ = ["ByteRun", "Project", "ExecResult", "ExecError", "Output", "UploadResult",
            "SqlResult", "Column", "Connection", "Schema", "Identity", "Allowance", "__version__",
