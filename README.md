@@ -224,6 +224,10 @@ with ByteRun() as client:
     project.exec(f"df = byterun.load_result('{result.result_id}')")   # within about 10 minutes
 ```
 
+A query returns at most 10,000 rows and about 50 MB (`result.truncated` says when it was cut) and may run
+60 seconds. A project runs at most 5 queries at once; past that, or when ByteRun is busy, `sql()` raises
+`RateLimitedError`, whose `retry_after_seconds` says when to try again.
+
 - Data connections are set up in ByteRun. The SDK reads their names and types, never hosts or credentials.
 - **Connections are read-only by default**, also for code you run with `project.exec()`: query them there with
   `byterun.sql("warehouse", "SELECT ...")`, which returns a pandas DataFrame of at most 10,000 rows. A workspace
