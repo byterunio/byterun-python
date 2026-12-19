@@ -1,0 +1,139 @@
+{
+ "recorded": "2026-12-19 on https://api.byterun.io (notebook-saas-be#1102 live rehearsal)",
+ "answers": {
+  "cancel_running": {
+   "status": 202,
+   "headers": {
+    "Retry-After": "2",
+    "Content-Type": "application/json"
+   },
+   "body": {
+    "executionId": "exe_os3tjltq4nsoko4wqpkpw7ouuu",
+    "status": "RUNNING",
+    "startedAt": "2026-12-19T13:29:27.252754Z",
+    "retryAfterSeconds": 2,
+    "cancelRequested": true,
+    "idempotentReplay": false,
+    "idempotencyKey": "raw-a596c2e0c717",
+    "idempotencyKeyGenerated": false
+   }
+  },
+  "cancel_finished": {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body": {
+    "executionId": "exe_2mr7yireue7e6ino6uh3c2mvuy",
+    "status": "COMPLETED",
+    "executionCount": 6,
+    "stdout": "1\n",
+    "stderr": "",
+    "outputs": [],
+    "error": null,
+    "durationMs": 48,
+    "truncation": {
+     "stdout": false,
+     "stderr": false,
+     "outputs": false,
+     "outputsOmitted": 0,
+     "error": false
+    },
+    "kernelRestarted": false,
+    "finishedAt": "2026-12-19T13:29:40.014894Z",
+    "resultExpiresAt": "2026-12-20T13:29:40.014894Z",
+    "idempotentReplay": false,
+    "idempotencyKey": "01b3d89e-775d-4bcd-90e9-0f3b6cf64352",
+    "idempotencyKeyGenerated": false
+   }
+  },
+  "cancel_not_found": {
+   "status": 404,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body": {
+    "error": "EXECUTION_NOT_FOUND",
+    "message": "Execution not found"
+   }
+  },
+  "cancel_marker": {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body": {
+    "executionId": "exe_pjsil7v3djek7mixwcwtv6hys5",
+    "status": "CANCELLED",
+    "executionCount": null,
+    "stdout": "",
+    "stderr": "",
+    "outputs": [],
+    "error": null,
+    "durationMs": 0,
+    "truncation": {
+     "stdout": false,
+     "stderr": false,
+     "outputs": false,
+     "outputsOmitted": 0,
+     "error": false
+    },
+    "kernelRestarted": false,
+    "dispatched": false,
+    "idempotentReplay": false,
+    "idempotencyKey": "e91-cancellive12191857-78a5acee",
+    "idempotencyKeyGenerated": false,
+    "matched": false
+   }
+  },
+  "cancel_403": {
+   "status": 403,
+   "headers": {
+    "Content-Type": "application/json;charset=UTF-8"
+   },
+   "body": {
+    "error": "FORBIDDEN",
+    "message": "API key lacks the required scope",
+    "missing_scope": "exec"
+   }
+  },
+  "cancel_403_other_user": {
+   "status": 403,
+   "headers": {
+    "Content-Type": "application/json;charset=UTF-8"
+   },
+   "body": {
+    "error": "FORBIDDEN",
+    "message": "API key lacks the required scope",
+    "missing_scope": "exec"
+   }
+  },
+  "cancel_401_revoked": {
+   "status": 401,
+   "headers": {
+    "Content-Type": "application/json;charset=UTF-8"
+   },
+   "body": {
+    "error": "API_KEY_REVOKED",
+    "message": "This API key has been revoked"
+   }
+  },
+  "cancel_401_garbage": {
+   "status": 401,
+   "headers": {
+    "Content-Type": "application/json;charset=UTF-8"
+   },
+   "body": {
+    "error": "INVALID_API_KEY",
+    "message": "The API key is not valid"
+   }
+  },
+  "status_read_no_credential": {
+   "status": 302,
+   "headers": {
+    "Location": "https://byterun.io/login"
+   },
+   "body": null
+  }
+ }
+}
