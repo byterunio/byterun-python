@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 import logging
 import os
 import re
@@ -536,6 +537,9 @@ class Project:
         API key, a mistyped key, or a run not submitted yet). ByteRun then leaves a marker, so a later ``exec`` with
         that key returns CANCELLED and runs nothing. To stop someone else's run, use its ``execution_id``.
 
+        ``wait`` bounds the waiting for the run to end, not the cancel request itself: if that keeps failing it is
+        tried three times (pausing up to 10 seconds between tries) before an error says it is not confirmed.
+
         ``finished`` False after the wait means the code has not stopped yet, for example because it catches
         KeyboardInterrupt. It then ends by its timeout, when ByteRun restarts the kernel (the run ends LOST and its
         variables are gone). ``stop()`` is the faster hard stop, and it also loses the kernel's state.
@@ -621,10 +625,13 @@ class Project:
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _interrupted(self, interrupt: KeyboardInterrupt, key: str, run: "_Run", cancel: bool) -> None:
-        sent = self._cancel(key) if cancel else False
+        answer = self._cancel(key) if cancel else _CancelAnswer.FAILED
         who = f"execution {run.execution_id}" if run.execution_id else "the execution"
-        if sent:
+        if answer is _CancelAnswer.REQUESTED:
             note = f"ByteRun: {who} (idempotency key {key}): cancel requested; it stops at its next interrupt point."
+        elif answer is _CancelAnswer.NO_RUN:
+            note = (f"ByteRun: no run was found under idempotency key {key}, so nothing ran; the key is now spent "
+                    "(an exec with it returns CANCELLED and runs nothing): use a new key to run the code.")
         elif cancel:
             note = f"ByteRun: {who} (idempotency key {key}): the cancel could not be confirmed; the run may still be going."
         else:
@@ -633,21 +640,29 @@ class Project:
         if hasattr(interrupt, "add_note"):
             interrupt.add_note(note)
 
-    def _cancel(self, key: str) -> bool:
+    def _cancel(self, key: str) -> "_CancelAnswer":
         """One best-effort cancel by idempotency key, short timeout, one retry. A second Ctrl-C abandons it."""
         path = f"/api/projects/{self.id}/exec/cancel"
         for _ in (1, 2):
             try:
                 response = self._client._once("POST", path, headers={"Idempotency-Key": key}, timeout=_CANCEL_TIMEOUT)
             except KeyboardInterrupt:
-                return False
+                return _CancelAnswer.FAILED
             except (ConnectionFailedError, ResponseLost):
                 continue
             if response.status_code in (200, 202):
-                return True
+                body = _json(response)
+                no_run = isinstance(body, dict) and body.get("matched") is False
+                return _CancelAnswer.NO_RUN if no_run else _CancelAnswer.REQUESTED
             if response.status_code < 500 and response.status_code != 429:
-                return False
-        return False
+                return _CancelAnswer.FAILED
+        return _CancelAnswer.FAILED
+
+
+class _CancelAnswer(enum.Enum):
+    REQUESTED = "requested"
+    NO_RUN = "no_run"  # nothing was found under the key; the server left a marker on it
+    FAILED = "failed"
 
 
 @dataclass

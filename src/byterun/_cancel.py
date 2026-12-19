@@ -28,7 +28,8 @@ _ATTEMPTS = 3
 _RETRIED = (429, 502, 503, 504)
 _REQUEST_TIMEOUT = 15.0
 _POLL_WAIT = 25  # the most one status read asks the server to hold the connection (its cap is 30)
-_HTTP_GRACE = 30.0
+_READ_GRACE = 2.0  # a status read answers a little after the time it was asked to hold
+_MAX_PAUSE = 10.0  # the longest a retry of the cancel waits, whatever Retry-After says
 _POLL_PAUSE = 0.5  # between reads when the server answered "still running" sooner than asked
 _NOT_CONFIRMED = "the cancel is not confirmed; the run may still be going"
 
@@ -119,7 +120,7 @@ def _send(client: ByteRun, path: str, headers: dict[str, str] | None) -> httpx.R
             if last:
                 raise _not_confirmed(response)
             if "Retry-After" in response.headers:
-                pause = retry_after(response, pause)
+                pause = min(retry_after(response, pause), _MAX_PAUSE)
         rt.sleep(pause + rt.jitter())
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -147,11 +148,11 @@ def _wait_for_end(client: ByteRun, project_id: str, answer: CancelResult, deadli
     rt = client._runtime
     path = f"/api/projects/{project_id}/exec/{answer.execution_id}"
     while (remaining := deadline - rt.monotonic()) > 0:
-        asked = min(_POLL_WAIT, max(1, math.ceil(remaining)))
+        asked = max(1, min(_POLL_WAIT, int(remaining)))
         started = rt.monotonic()
         try:
             response = rt.interruptible(lambda: client._once(
-                "GET", path, params={"waitSeconds": asked}, timeout=asked + _HTTP_GRACE))
+                "GET", path, params={"waitSeconds": asked}, timeout=remaining + _READ_GRACE))
         except (ConnectionFailedError, ResponseLost):
             return answer
         status = _status_in(response)

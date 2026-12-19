@@ -426,3 +426,36 @@ def test_cancel_result_is_frozen():
     result = CancelResult("CANCELLED", EID, True, True, None)
     with pytest.raises(Exception):
         result.status = "RUNNING"
+
+
+def test_ctrl_c_before_the_run_arrived_says_the_key_is_spent(project, harness):
+    harness.api.routes[EXEC] = ctrl_c
+    harness.api.routes[BY_KEY] = json_response(200, MARKER)
+    with pytest.raises(KeyboardInterrupt) as interrupt:
+        project.exec("loop()", idempotency_key=CALLER_KEY)
+    notes = " ".join(getattr(interrupt.value, "__notes__", []))
+    if hasattr(interrupt.value, "add_note"):
+        assert "no run was found" in notes and "spent" in notes and "cancel requested" not in notes
+
+
+# -- wait bounds the waiting
+
+
+def test_a_status_read_never_holds_past_the_wait(project, harness):
+    timeouts = []
+
+    def read(request):
+        timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json=CANCELLED)
+
+    harness.api.routes[BY_ID] = json_response(202, REQUESTED)
+    harness.api.routes[GET] = read
+    project.cancel(EID, wait=5)
+    assert timeouts == [7.0]
+
+
+def test_a_huge_retry_after_is_capped(project, harness):
+    harness.api.routes[BY_ID] = [json_response(429, {"error": "RATE_LIMITED"}, headers={"Retry-After": "60"}),
+                                 json_response(200, CANCELLED)]
+    project.cancel(EID, wait=0)
+    assert harness.clock.sleeps == [10.0]
