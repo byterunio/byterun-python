@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 import logging
 import os
 import re
@@ -39,7 +40,7 @@ from byterun.errors import (
     ConnectionFailedError,
 )
 
-__all__ = ["ByteRun", "Project", "ExecResult", "Output", "ExecError"]
+__all__ = ["ByteRun", "Project", "ExecResult", "Output", "ExecError", "CancelResult"]
 
 _PROJECT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _SUBMIT_WAIT, _POLL_WAIT = 20, 25  # seconds a call may hold the connection for the run (the server's cap is 30)
@@ -123,6 +124,11 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
     request_id = _request_id_of(response)
     common = {"status_code": status, "request_id": request_id}
     wait = _retry_seconds(response, body)
+
+    if 300 <= status < 400:
+        # Redirects are never followed. ByteRun sends an unrecognised or missing credential to its sign-in page.
+        return AuthenticationError("ByteRun did not accept the credential (it answered with a redirect to sign-in)",
+                                   reason="redirected", credential_source=response.extensions.get(_SOURCE_KEY), **common)
 
     if executing and (code == "KERNEL_NOT_READY" or body.get("dispatched") is False):
         # The backend says the code was never sent: a definite "did not run", unlike a plain 502.
@@ -463,7 +469,8 @@ class Project:
         return _STATUS_NAMES.get(state, state) if isinstance(state, str) else "STOPPING"
 
     def exec(self, code: str, *, timeout: float = 60, auto_start: bool = True, start_timeout: float = 300,
-             on_status: Callable[[str], None] | None = None, cancel_on_interrupt: bool = True) -> ExecResult:
+             on_status: Callable[[str], None] | None = None, cancel_on_interrupt: bool = True,
+             idempotency_key: str | None = None) -> ExecResult:
         """Run Python in the project's agent kernel. State persists between calls until the project stops.
 
         The call submits the run with an idempotency key made for this call, then waits for it, polling if it takes
@@ -475,14 +482,22 @@ class Project:
 
         ExecutionOutcomeUnknownError now means the run is genuinely unknown: the backend reported it LOST, or no answer
         came back within the overall deadline. It carries the ``execution_id`` when there is one.
+
+        ``idempotency_key`` (1 to 64 of ``A-Za-z0-9._-``, not starting with ``srv_``) replaces the key the SDK would
+        make. Choose it first and save it, so ``cancel(idempotency_key=...)`` can stop the run from another thread,
+        request or process from the first instant. Calling exec again with the same key and the same code and timeout
+        returns the recorded result and runs nothing; different code or timeout is an InvalidRequestError. Keys belong
+        to one project and one API key.
         """
+        if idempotency_key is not None:
+            _cancel.check_idempotency_key(idempotency_key)
         if not isinstance(code, str):
             raise TypeError("code must be a string")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0 or timeout != timeout or timeout == float("inf"):
             raise ValueError("timeout must be a positive number of seconds")
         if auto_start:
             self.start(timeout=start_timeout, on_status=on_status)
-        key = str(uuid.uuid4())  # one per logical call: every retry below repeats it
+        key = idempotency_key or str(uuid.uuid4())  # one per logical call: every retry below repeats it
         run = _Run()
         try:
             return self._run(code, timeout, key, run, auto_start, start_timeout, on_status)
@@ -496,7 +511,7 @@ class Project:
 
     def exec_file(self, path: str | os.PathLike[str], *, timeout: float = 60, auto_start: bool = True,
                   start_timeout: float = 300, on_status: Callable[[str], None] | None = None,
-                  cancel_on_interrupt: bool = True) -> ExecResult:
+                  cancel_on_interrupt: bool = True, idempotency_key: str | None = None) -> ExecResult:
         """Run one local ``.py`` file's text exactly as ``exec(text)`` would.
 
         Nothing else is uploaded: no imports, no neighbouring files, no directory, and the path is not sent.
@@ -504,9 +519,36 @@ class Project:
         to the current directory, so never pass a path an AI model chose without checking it first.
         Local problems raise before any request is made and before the project is started.
         """
+        if idempotency_key is not None:
+            _cancel.check_idempotency_key(idempotency_key)
         code = _read_source(path)
         return self.exec(code, timeout=timeout, auto_start=auto_start, start_timeout=start_timeout, on_status=on_status,
-                         cancel_on_interrupt=cancel_on_interrupt)
+                         cancel_on_interrupt=cancel_on_interrupt, idempotency_key=idempotency_key)
+
+    def cancel(self, execution_id: str | None = None, *, idempotency_key: str | None = None,
+               wait: float = 5) -> "CancelResult":
+        """Ask ByteRun to interrupt one run, named by ``execution_id`` or by the ``idempotency_key`` it was submitted
+        with (exactly one). Then wait up to ``wait`` seconds for it to end; ``wait=0`` asks once and does not wait.
+
+        Cancel is a request: the kernel gets a KeyboardInterrupt and keeps its variables; nothing is undone, the kernel
+        is never restarted, no project is started and no code is run. It is safe to repeat.
+
+        Check ``matched`` first: False means no run of yours was found under that key (a run submitted with another
+        API key, a mistyped key, or a run not submitted yet). ByteRun then leaves a marker, so a later ``exec`` with
+        that key returns CANCELLED and runs nothing. To stop someone else's run, use its ``execution_id``.
+
+        ``wait`` bounds the waiting for the run to end, not the cancel request itself: if that keeps failing it is
+        tried three times (pausing up to 10 seconds between tries) before an error says it is not confirmed.
+
+        ``finished`` False after the wait means the code has not stopped yet, for example because it catches
+        KeyboardInterrupt. It then ends by its timeout, when ByteRun restarts the kernel (the run ends LOST and its
+        variables are gone). ``stop()`` is the faster hard stop, and it also loses the kernel's state.
+
+        Right after a cancel finishes, the next ``exec`` can get one ExecutionBusyError: wait
+        ``retry_after_seconds`` and call it again. A thread waiting in ``exec`` for this run returns a CANCELLED
+        result with the output produced so far.
+        """
+        return _cancel.cancel(self._client, self.id, execution_id, idempotency_key, wait)
 
     def _run(self, code: str, timeout: float, key: str, run: "_Run", auto_start: bool, start_timeout: float,
              on_status: Callable[[str], None] | None) -> ExecResult:
@@ -583,10 +625,13 @@ class Project:
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _interrupted(self, interrupt: KeyboardInterrupt, key: str, run: "_Run", cancel: bool) -> None:
-        sent = self._cancel(key) if cancel else False
+        answer = self._cancel(key) if cancel else _CancelAnswer.FAILED
         who = f"execution {run.execution_id}" if run.execution_id else "the execution"
-        if sent:
+        if answer is _CancelAnswer.REQUESTED:
             note = f"ByteRun: {who} (idempotency key {key}): cancel requested; it stops at its next interrupt point."
+        elif answer is _CancelAnswer.NO_RUN:
+            note = (f"ByteRun: no run was found under idempotency key {key}, so nothing ran; the key is now spent "
+                    "(an exec with it returns CANCELLED and runs nothing): use a new key to run the code.")
         elif cancel:
             note = f"ByteRun: {who} (idempotency key {key}): the cancel could not be confirmed; the run may still be going."
         else:
@@ -595,21 +640,29 @@ class Project:
         if hasattr(interrupt, "add_note"):
             interrupt.add_note(note)
 
-    def _cancel(self, key: str) -> bool:
+    def _cancel(self, key: str) -> "_CancelAnswer":
         """One best-effort cancel by idempotency key, short timeout, one retry. A second Ctrl-C abandons it."""
         path = f"/api/projects/{self.id}/exec/cancel"
         for _ in (1, 2):
             try:
                 response = self._client._once("POST", path, headers={"Idempotency-Key": key}, timeout=_CANCEL_TIMEOUT)
             except KeyboardInterrupt:
-                return False
+                return _CancelAnswer.FAILED
             except (ConnectionFailedError, ResponseLost):
                 continue
             if response.status_code in (200, 202):
-                return True
+                body = _json(response)
+                no_run = isinstance(body, dict) and body.get("matched") is False
+                return _CancelAnswer.NO_RUN if no_run else _CancelAnswer.REQUESTED
             if response.status_code < 500 and response.status_code != 429:
-                return False
-        return False
+                return _CancelAnswer.FAILED
+        return _CancelAnswer.FAILED
+
+
+class _CancelAnswer(enum.Enum):
+    REQUESTED = "requested"
+    NO_RUN = "no_run"  # nothing was found under the key; the server left a marker on it
+    FAILED = "failed"
 
 
 @dataclass
@@ -740,7 +793,8 @@ def _result(response: httpx.Response, run: _Run | None = None) -> ExecResult:
     )
 
 
-from byterun import _data, _files, _identity  # noqa: E402  (they use the helpers above)
+from byterun import _cancel, _data, _files, _identity  # noqa: E402  (they use the helpers above)
+from byterun._cancel import CancelResult  # noqa: E402
 from byterun._data import Column, Connection, Schema, SqlResult  # noqa: E402
 from byterun._files import UploadResult  # noqa: E402
 from byterun._identity import Allowance, Identity  # noqa: E402
