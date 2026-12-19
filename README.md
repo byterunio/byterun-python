@@ -146,6 +146,54 @@ result = project.exec(
 - Ctrl-C asks ByteRun to cancel the run, then raises `KeyboardInterrupt` as usual with a note saying
   whether the run may still be going. `cancel_on_interrupt=False` leaves the run alone.
 
+### Cancelling a run
+
+A project runs one execution at a time, so a run nobody wants blocks every later `exec()` until it
+ends. `project.cancel()` stops it from anywhere: another thread, a web request, another process.
+
+```python
+import uuid
+
+key = str(uuid.uuid4())            # choose the key first and save it with the task
+pool.submit(project.exec, code, timeout=600, idempotency_key=key)
+...
+outcome = project.cancel(idempotency_key=key)   # or project.cancel(execution_id)
+if not outcome.matched:
+    ...    # no run of yours under this key (see below)
+elif not outcome.finished:
+    ...    # asked, but the code has not stopped yet
+```
+
+- **What it does.** The kernel gets a `KeyboardInterrupt`, as if you pressed Stop in a notebook. Variables,
+  files and side effects up to that point stay; nothing is undone and the kernel is not restarted.
+  Cancel never starts a project and never runs code, and it is safe to call again.
+- **`execution_id` or `idempotency_key`, exactly one.** An `execution_id` works for anyone who may run code
+  in the project. An `idempotency_key` works only with the API key that submitted the run. Pass your own
+  key to `exec(..., idempotency_key=key)` (1 to 64 of `A-Za-z0-9._-`, not starting with `srv_`) so you can
+  cancel from the first instant, even before the run has an id. Calling `exec` again with the same key and
+  the same code returns the recorded result and runs nothing.
+- **`matched=False`** means no run of yours was found under that key: a mistyped key, a run submitted with
+  another API key, or a run not submitted yet. It never means a run stopped, so check it first. ByteRun
+  leaves a marker, so a later `exec` with that key returns `CANCELLED` and runs nothing: the key is
+  spent, so use a new one. To stop someone else's run, use its `execution_id`.
+- **`wait`** (default 5 seconds) is how long `cancel()` waits for the run to end; it never limits the run.
+  Ordinary code stops in well under a second. `wait=0` asks once and returns, usually with
+  `status="RUNNING"`.
+- **Still running after the wait** (`finished=False`, no exception) means the code has not stopped, for
+  example because it catches `KeyboardInterrupt`. It then ends at its `timeout`: ByteRun interrupts it
+  again, waits 10 seconds and restarts the kernel, so the run ends `LOST`, its variables are gone, and the
+  waiting `exec()` raises `ExecutionOutcomeUnknownError`. `stop()` is the faster hard stop; it also loses
+  the kernel's state.
+- **The waiting `exec()`** returns a result with `status="CANCELLED"`, `ok=False`, the output produced
+  so far and `error.name == "KeyboardInterrupt"`. Code that catches the interrupt and returns ends
+  `COMPLETED` instead.
+- **Run again right after.** The next `exec` can get one `ExecutionBusyError` while the server releases
+  the project. The code did not run: wait `retry_after_seconds` and call it again.
+- **Errors.** A connection failure, rate limit or gateway error is retried three times, then raises an
+  error saying the cancel is not confirmed. A cancel that was accepted but whose status could not be read
+  returns `status="RUNNING"`. Cancelling an asyncio task that wraps `exec`, `SystemExit` and SIGTERM do
+  not cancel the run; only Ctrl-C does it for you.
+
 
 ## Choosing the compute
 

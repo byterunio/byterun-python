@@ -8,7 +8,7 @@
 """
 
 from byterun._client import (
-    Allowance, ByteRun, Column, Connection, ExecError, ExecResult, Identity, Output, Project, Schema, SqlResult,
+    Allowance, ByteRun, CancelResult, Column, Connection, ExecError, ExecResult, Identity, Output, Project, Schema, SqlResult,
     UploadResult,
 )
 from byterun.errors import (
@@ -44,7 +44,7 @@ from byterun.errors import (
 
 __version__ = "0.0.13"
 
-__all__ = ["ByteRun", "Project", "ExecResult", "ExecError", "Output", "UploadResult",
+__all__ = ["ByteRun", "Project", "ExecResult", "ExecError", "Output", "CancelResult", "UploadResult",
            "SqlResult", "Column", "Connection", "Schema", "Identity", "Allowance", "__version__",
            # Every exception, so that `from byterun import ExecutionBusyError` works; byterun.errors has them too.
            "AmbiguousProjectError",
