@@ -6,7 +6,7 @@ The official Python SDK for [ByteRun](https://byterun.io/). ByteRun provides rem
 environments for Python, SQL and AI agents, so you can build your workloads instead of provisioning
 and managing the infrastructure they run on. See the [platform overview](https://byterun.io/platform).
 
-> **Early preview.** Version `0.0.11` is a preview: the API may still change between releases. Try ByteRun
+> **Early preview.** Versions `0.0.x` are previews: the API may still change between releases. Try ByteRun
 > in the [playground on byterun.io](https://byterun.io/), and follow the
 > [roadmap](https://byterun.io/roadmap) for what comes next.
 
@@ -47,6 +47,12 @@ with ByteRun() as client:
 as a result, not a raised error: check `result.ok` and `result.error`.
 
 Leaving the `with` block only closes connections; it never stops the project, so call `project.stop()` yourself.
+
+> **Security.** A key lets code run in your project's container with that project's privileges, including the
+> tokens in its environment. ByteRun is not a sandbox for untrusted code: treat the key like a password, and
+> revoke it in Settings on byterun.io (or with `byterun logout`) if it leaks. Revoking a key refuses its next
+> request; a run already in progress is not stopped, so stop the project too. More in
+> [Logging in from the command line](#logging-in-from-the-command-line).
 
 ### What this SDK is for
 
@@ -338,7 +344,9 @@ byterun logout    # revokes this machine's key and deletes the saved credentials
 `byterun login` prints a short code and a link, opens the link in your browser and waits. Check
 that the code on the page matches the one in your terminal before you approve, and only approve a
 login you started. Each machine gets its own key (limited to your starter project, 90 days), so
-revoking one never affects another. You can see and revoke keys in Settings on byterun.io.
+revoking one never affects another. You can see and revoke keys in Settings on byterun.io. A revoked
+key is refused from its next request on; code it already started keeps running until it finishes or the
+project stops.
 
 - `--no-browser` only prints the link, for SSH and headless machines: open it on any device.
 - `--force` logs in again even if this machine is already logged in. The new key is saved first,
