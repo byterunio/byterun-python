@@ -1,0 +1,18 @@
+[
+  {
+    "id": "conn-1",
+    "name": "warehouse",
+    "type": "POSTGRES",
+    "coordinates": {"host": "db", "port": "5432", "database": "a"},
+    "createdAt": "2026-09-01T00:00:00Z",
+    "allowDirectConnections": false
+  },
+  {
+    "id": "conn-2",
+    "name": "lake",
+    "type": "S3",
+    "coordinates": {"bucket": "b", "region": "us-east-1"},
+    "createdAt": "2026-09-02T00:00:00Z",
+    "allowDirectConnections": false
+  }
+]

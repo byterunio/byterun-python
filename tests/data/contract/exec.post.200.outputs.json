@@ -1,0 +1,40 @@
+{
+  "executionId": "exe_abcdefghijklmnopqrstuvwxyz",
+  "status": "COMPLETED",
+  "executionCount": 10,
+  "stdout": "",
+  "stderr": "warn\n",
+  "outputs": [
+    {
+      "kind": "display_data",
+      "mime": {
+        "text/plain": "<Figure size 640x480>",
+        "image/png": "iVBORw0KGgo="
+      },
+      "truncated": false
+    },
+    {
+      "kind": "execute_result",
+      "mime": {
+        "text/plain": "42",
+        "application/json": {
+          "a": 1
+        }
+      },
+      "truncated": true
+    }
+  ],
+  "error": null,
+  "durationMs": 250,
+  "truncation": {
+    "stdout": false,
+    "stderr": true,
+    "outputs": true,
+    "outputsOmitted": 2,
+    "error": false
+  },
+  "kernelRestarted": true,
+  "idempotentReplay": false,
+  "idempotencyKey": "k-1",
+  "idempotencyKeyGenerated": false
+}

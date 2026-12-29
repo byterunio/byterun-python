@@ -1,0 +1,5 @@
+{
+  "error": "data_gateway_unavailable",
+  "message": "Native SQL cells run on Postgres, MySQL, Snowflake and BigQuery connections; 'lake' is S3.",
+  "reason": "NOT_SUPPORTED"
+}

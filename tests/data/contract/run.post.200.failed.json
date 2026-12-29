@@ -1,0 +1,11 @@
+{
+  "status": "FAILED",
+  "resultId": null,
+  "connection": "warehouse",
+  "columns": [],
+  "rows": [],
+  "rowCount": 0,
+  "truncated": false,
+  "error": "relation \"userz\" does not exist",
+  "elapsedMs": 0
+}

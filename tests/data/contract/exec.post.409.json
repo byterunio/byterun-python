@@ -1,0 +1,6 @@
+{
+  "error": "PROJECT_NOT_RUNNING",
+  "message": "The project is not running",
+  "status": "STOPPED",
+  "hint": "Start the project and wait until it is RUNNING, then try again"
+}

@@ -1,0 +1,4 @@
+{
+  "error": "INVALID_IDEMPOTENCY_KEY",
+  "message": "Idempotency-Key must be 1 to 64 characters of A-Z a-z 0-9 . _ -"
+}

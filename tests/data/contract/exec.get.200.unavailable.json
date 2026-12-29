@@ -1,0 +1,12 @@
+{
+  "executionId": "exe_abcdefghijklmnopqrstuvwxyz",
+  "status": "COMPLETED",
+  "durationMs": 1234,
+  "finishedAt": "2026-12-02T10:00:05Z",
+  "result": null,
+  "resultUnavailable": true,
+  "reason": "result_store_failed",
+  "idempotentReplay": false,
+  "idempotencyKey": "k-1",
+  "idempotencyKeyGenerated": false
+}
