@@ -1,0 +1,23 @@
+{
+  "executionId": "exe_abcdefghijklmnopqrstuvwxyz",
+  "status": "TIMED_OUT",
+  "executionCount": 7,
+  "stdout": "hello\n",
+  "stderr": "",
+  "outputs": [],
+  "error": null,
+  "durationMs": 1234,
+  "truncation": {
+    "stdout": false,
+    "stderr": false,
+    "outputs": false,
+    "outputsOmitted": 0,
+    "error": false
+  },
+  "kernelRestarted": false,
+  "finishedAt": "2026-12-02T10:00:05Z",
+  "resultExpiresAt": "2026-12-03T10:00:05Z",
+  "idempotentReplay": false,
+  "idempotencyKey": "k-1",
+  "idempotencyKeyGenerated": false
+}

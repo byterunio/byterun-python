@@ -1,0 +1,11 @@
+{
+  "id": "p-1",
+  "name": "My Project",
+  "slug": "my-project",
+  "nameCustomized": true,
+  "status": "PROVISIONING",
+  "viewerRole": "ADMIN",
+  "workspaceId": "ws-1",
+  "assistantProvider": "openai",
+  "assistantModel": "gpt-4o"
+}

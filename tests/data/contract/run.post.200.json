@@ -1,0 +1,17 @@
+{
+  "status": "COMPLETED",
+  "resultId": "r-1",
+  "connection": "warehouse",
+  "columns": [
+    {"name": "id", "type": "int8"},
+    {"name": "email", "type": "text"}
+  ],
+  "rows": [
+    ["1", "a@x.com"],
+    ["2", null]
+  ],
+  "rowCount": 2,
+  "truncated": true,
+  "error": null,
+  "elapsedMs": 12
+}

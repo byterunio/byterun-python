@@ -1,0 +1,9 @@
+{
+  "executionId": "exe_abcdefghijklmnopqrstuvwxyz",
+  "status": "LOST",
+  "lostReason": "lease_expired",
+  "message": "The backend restarted during this run; the code may or may not have finished",
+  "idempotentReplay": false,
+  "idempotencyKey": "k-1",
+  "idempotencyKeyGenerated": false
+}

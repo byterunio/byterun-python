@@ -1,0 +1,29 @@
+{
+  "executionId": "exe_abcdefghijklmnopqrstuvwxyz",
+  "status": "FAILED",
+  "executionCount": 8,
+  "stdout": "before\n",
+  "stderr": "",
+  "outputs": [],
+  "error": {
+    "code": "PYTHON_EXCEPTION",
+    "name": "KeyError",
+    "value": "'x'",
+    "traceback": [
+      "Traceback (most recent call last):",
+      "KeyError: 'x'"
+    ]
+  },
+  "durationMs": 40,
+  "truncation": {
+    "stdout": false,
+    "stderr": false,
+    "outputs": false,
+    "outputsOmitted": 0,
+    "error": false
+  },
+  "kernelRestarted": false,
+  "idempotentReplay": false,
+  "idempotencyKey": "k-1",
+  "idempotencyKeyGenerated": false
+}
