@@ -256,3 +256,35 @@ def test_on_windows_output_newlines_are_passed_as_they_are(capsysbinary):
     _WindowsConsole().write(b"a\nb")
 
     assert capsysbinary.readouterr().out == b"a\nb"
+
+
+# -- review round 3
+
+
+@pytest.mark.parametrize("closed", [Closed(None), Closed(1006)])
+def test_a_drop_after_the_shell_exited_is_still_its_exit(opened, sandbox, closed):
+    opened(FakeSocket(json.dumps({"exit": {"exitCode": 3}}), closed))
+
+    with sandbox.pty() as term:
+        assert term.recv() is None
+
+    assert term.exit_code == 3
+
+
+def test_a_close_frame_with_no_code_is_a_normal_end(opened, sandbox):
+    opened(FakeSocket(b"bye", Closed(1005)))
+
+    with sandbox.pty() as term:
+        assert b"".join(term) == b"bye"
+
+
+def test_windows_keys_are_kept_whole_across_reads_and_ctrl_z_is_a_key():
+    from byterun._connect import _WindowsConsole
+
+    console = _WindowsConsole.__new__(_WindowsConsole)
+    console._half_pair = ""
+
+    assert console._keys_of("\x1abg\r") == b"\x1abg\r"
+    high, low = "\ud83d", "\ude00"
+    assert console._keys_of("a" + high) == b"a"
+    assert console._keys_of(low + "b") == "\U0001F600b".encode()

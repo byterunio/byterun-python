@@ -68,9 +68,31 @@ class _WindowsConsole(Console):
         # A UTF-8 character may be split between two pieces of output; the console converts each write on its own.
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
+        self._kernel = None
+        self._half_pair = ""  # a UTF-16 high surrogate whose low half comes in the next read
+
     def read(self) -> bytes:
-        # The console reads a leading Ctrl+Z as end of input and answers b"": here it is the keystroke (suspend).
-        return sys.stdin.buffer.raw.read(_READ) or b"\x1a"
+        """The console's own reader, not Python's: Python takes a leading Ctrl+Z as end of input and drops the rest
+        of the read, where here Ctrl+Z is a keystroke (suspend). b"" only once the console input has gone."""
+        import ctypes
+        from ctypes import wintypes
+
+        if self._kernel is None:
+            self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            self._kernel.GetStdHandle.restype = wintypes.HANDLE
+            self._stdin = self._kernel.GetStdHandle(-10)
+        buffer, count = ctypes.create_unicode_buffer(_READ), wintypes.DWORD()
+        while True:
+            if not self._kernel.ReadConsoleW(self._stdin, buffer, _READ, ctypes.byref(count), None):
+                return b""
+            if count.value:  # 0 is a read cut short (Ctrl+Break and the like): nothing was typed
+                return self._keys_of(buffer[:count.value])
+
+    def _keys_of(self, typed: str) -> bytes:
+        text = self._half_pair + typed
+        self._half_pair = text[-1] if "\ud800" <= text[-1] <= "\udbff" else ""
+        whole = text[:-1] if self._half_pair else text
+        return whole.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace").encode("utf-8")
 
     def write(self, data: bytes) -> None:
         text = self._decoder.decode(data)

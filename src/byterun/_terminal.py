@@ -78,7 +78,8 @@ class Terminal:
                 message = self._connection.recv(timeout)
             except Closed as closed:
                 self._ended = True
-                _raise_for_close(closed.code, closed.reason)
+                if self.exit_code is None:  # once the shell's exit is in, however the connection then ends is the end
+                    _raise_for_close(closed.code, closed.reason)
                 return None
             if isinstance(message, bytes):
                 return message
@@ -170,7 +171,7 @@ def _closed_of(closed: Any) -> Closed:
 def _raise_for_close(code: int | None, reason: str) -> None:
     """Only a normal close (1000) is the terminal ending; 4000 + status is ByteRun's refusal; anything else is a
     failure, never mistaken for a clean end."""
-    if code == 1000:
+    if code in (1000, 1005):  # 1005: a close frame with no code, still a deliberate close
         return
     if code is None or code == 1006:
         raise ConnectionFailedError("the connection to the terminal was lost")
