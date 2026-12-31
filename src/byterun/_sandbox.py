@@ -324,7 +324,8 @@ class Sandbox:
 
     def pause(self) -> "Sandbox":
         """Pauses it; memory and files are kept. Pausing a paused sandbox is not an error."""
-        self._apply(self._client._call("POST", self._path + "/pause", safe=True))
+        self._apply(_record(_ask(self._client, "POST", self._path + "/pause", timeout=_CREATE_WAIT + _GRACE,
+                                 safe=True)))  # AWS may pace pauses: a wait of seconds is ordinary
         return self
 
     def resume(self, *, wait: bool = True) -> "Sandbox":
@@ -336,7 +337,7 @@ class Sandbox:
 
     def delete(self) -> "Sandbox":
         """Ends it for good; its files are gone. Deleting an ended sandbox is not an error."""
-        self._apply(self._client._call("DELETE", self._path, safe=True))
+        self._apply(_record(_ask(self._client, "DELETE", self._path, timeout=_CREATE_WAIT + _GRACE, safe=True)))
         return self
 
 
@@ -394,7 +395,7 @@ class Commands:
         """Ends a background process and everything it started. Not repeated after a lost answer: a second kill of a
         process the first one ended would read as a failure; ``output(pid)`` shows whether it still runs."""
         _ask(self._sandbox._client, "POST", f"{self._sandbox._path}/processes/{_pid(pid)}/kill", json={},
-             timeout=_QUICK)
+             timeout=_QUICK, ok=(200, 202))
 
 
 class PythonCells:
@@ -622,7 +623,10 @@ class CommandStream:
                 raise ExecutionOutcomeUnknownError("the answer was for a different request; the command may or may "
                                                    "not have run", reason="bad_response")
             if self._response.status_code != 200:
-                self._response.read()
+                try:
+                    self._response.read()
+                except httpx.HTTPError:
+                    raise _broke_off(ResponseLost("connection_lost")) from None
                 raise _error_from(self._response, executing=True)
         except BaseException:
             self.close()
@@ -646,6 +650,10 @@ class CommandStream:
                     return
         except ResponseLost as lost:
             raise _broke_off(lost) from None
+        except httpx.TimeoutException:  # read in the caller's frame, so the HTTP layer's own mapping is not around it
+            raise _broke_off(ResponseLost("response_timeout")) from None
+        except httpx.HTTPError:
+            raise _broke_off(ResponseLost("connection_lost")) from None
         finally:
             self.close()
         raise ExecutionOutcomeUnknownError("the stream ended before the command did; it may still be running",

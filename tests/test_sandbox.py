@@ -389,3 +389,36 @@ def test_a_streamed_answer_to_another_request_is_refused(harness, sandbox):
 
     with pytest.raises(ExecutionOutcomeUnknownError):
         sandbox.commands.run("deploy", stream=True)
+
+
+# -- review round 3
+
+
+def test_a_kill_that_works_is_not_an_error(harness, sandbox):
+    harness.api.routes[f"POST /api/sandboxes/{SBX}/processes/7/kill"] = json_response(202, {"pid": 7})
+
+    sandbox.commands.kill(7)
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout("quiet"), httpx.RemoteProtocolError("reset")])
+def test_a_stream_that_drops_mid_way_is_an_unknown_outcome(harness, sandbox, failure):
+    class Drops(httpx.SyncByteStream):
+        def __iter__(self):
+            yield json.dumps({"type": "stdout", "data": "a"}).encode() + b"\n"
+            raise failure
+
+    harness.api.routes[COMMANDS] = lambda request: httpx.Response(200, stream=Drops())
+
+    with pytest.raises(ExecutionOutcomeUnknownError):
+        list(sandbox.commands.run("x", stream=True))
+
+
+def test_pause_and_delete_wait_as_long_as_a_resume(harness, sandbox):
+    harness.api.routes[f"POST /api/sandboxes/{SBX}/pause"] = json_response(200, {**RECORD, "status": "PAUSED"})
+    harness.api.routes[f"DELETE /api/sandboxes/{SBX}"] = json_response(200, {**RECORD, "status": "ENDED"})
+
+    sandbox.pause()
+    sandbox.delete()
+
+    for request in harness.api.sent[-2:]:
+        assert request.extensions["timeout"]["read"] == 90.0
