@@ -347,10 +347,10 @@ class Commands:
         self._sandbox = sandbox
 
     def run(self, cmd: str, *, cwd: str | None = None, env: dict[str, str] | None = None, timeout: int | None = None,
-            stream: bool = False, background: bool = False) -> "CommandResult | Iterator[CommandEvent] | Process":
+            stream: bool = False, background: bool = False) -> "CommandResult | CommandStream | Process":
         """Runs ``cmd`` and returns its CommandResult once it ends.
 
-        ``stream=True`` returns an iterator of CommandEvent instead, as output arrives (the last is the exit).
+        ``stream=True`` starts it and returns a CommandStream of CommandEvents, as output arrives (the last is the exit).
         ``background=True`` starts it and returns its Process at once. ``timeout`` (seconds) ends the command; ByteRun's
         default applies when you leave it out. A lost answer raises ExecutionOutcomeUnknownError: it may have run.
         """
@@ -364,7 +364,7 @@ class Commands:
                 body[name] = value
         path = self._sandbox._path + "/commands"
         if stream:
-            return _command_events(self._sandbox._client, path, body)
+            return CommandStream(self._sandbox._client, path, body)
         if background:
             return Process._of(_record(_ask(self._sandbox._client, "POST", path, json=body, timeout=_QUICK, ok=(201,),
                                             executing=True)))
@@ -443,11 +443,14 @@ class Files:
             raise ServiceError("the file did not arrive whole; nothing was kept")
         return data
 
-    def write(self, path: "str | bytes", data: "bytes | os.PathLike[str]") -> FileInfo:
-        """Writes ``data`` (bytes, or a local file to send) to ``path``, replacing a file there. Up to 100 MiB."""
-        if isinstance(data, (bytes, bytearray)):
-            content, length = bytes(data), len(data)
-            return self._put(path, content, length)
+    def write(self, path: "str | bytes", data: "bytes | bytearray | memoryview | os.PathLike[str]") -> FileInfo:
+        """Writes ``data`` to ``path``, replacing a file there. Up to 100 MiB. ``data`` is bytes, or a ``pathlib.Path`` of a
+        local file to send; text is refused, so a string is never mistaken for a local file name."""
+        if isinstance(data, (bytes, bytearray, memoryview)):
+            content = bytes(data)
+            return self._put(path, content, len(content))
+        if isinstance(data, str) or not isinstance(data, os.PathLike):
+            raise TypeError("data must be bytes (encode text first), or a pathlib.Path of a local file to send")
         local = Path(data)
         with local.open("rb") as source:
             return self._put(path, source, local.stat().st_size)
@@ -506,12 +509,12 @@ class Files:
 
     def _fetch_folder(self, folder: str, local: Path, overwrite: bool) -> None:
         for entry in self.list(folder):
-            name = _safe_name(entry, folder)
+            target = _inside(local, _safe_name(entry, folder))
             if entry.type == "dir":
-                (local / name).mkdir(exist_ok=True)
-                self._fetch_folder(entry.path, local / name, overwrite)
+                target.mkdir(exist_ok=True)
+                self._fetch_folder(entry.path, target, overwrite)
             elif entry.type == "file":
-                self._fetch(entry.path, local / name, overwrite)
+                self._fetch(entry.path, target, overwrite)
 
     def _fetch(self, path: str, local: Path, overwrite: bool) -> None:
         if local.exists() and not overwrite:
@@ -600,30 +603,66 @@ def _ask(client: "ByteRun", method: str, path: str, *, json: dict | None = None,
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def _command_events(client: "ByteRun", path: str, body: dict) -> Iterator[CommandEvent]:
-    """The streamed command's lines. Keepalives are skipped; an error line, or a stream that ends before the exit,
-    raises ExecutionOutcomeUnknownError (the command may still be running)."""
-    from byterun._client import _error_from
+class CommandStream:
+    """A streamed command, already started: iterate for its CommandEvents as output arrives (the exit is last).
+    Keepalives are skipped. An error line, or a stream that ends before the exit, raises ExecutionOutcomeUnknownError
+    (the command may still be running). Close it, or use ``with``, to stop following it early."""
 
-    try:
-        with client._stream("POST", path, params={"stream": "true"}, json=body, timeout=_STREAM_READ) as response:
-            if response.status_code != 200:
-                response.read()
-                raise _error_from(response, executing=True)
-            for line in response.iter_lines():
-                if not line.strip():
-                    continue
-                event = _event_of(line)
+    def __init__(self, client: "ByteRun", path: str, body: dict) -> None:
+        from byterun._client import _REQUEST_ID_KEY, _error_from
+
+        self._context = client._stream("POST", path, params={"stream": "true"}, json=body, timeout=_STREAM_READ)
+        try:
+            self._response = self._context.__enter__()
+        except ResponseLost as lost:
+            raise _broke_off(lost) from None
+        try:
+            echoed = self._response.headers.get("X-Request-Id")
+            if echoed is not None and echoed != self._response.extensions.get(_REQUEST_ID_KEY):
+                raise ExecutionOutcomeUnknownError("the answer was for a different request; the command may or may "
+                                                   "not have run", reason="bad_response")
+            if self._response.status_code != 200:
+                self._response.read()
+                raise _error_from(self._response, executing=True)
+        except BaseException:
+            self.close()
+            raise
+        self._done = False
+
+    def __enter__(self) -> "CommandStream":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __iter__(self) -> Iterator[CommandEvent]:
+        try:
+            for line in self._response.iter_lines():
+                event = _event_of(line) if line.strip() else None
                 if event is None:
                     continue
                 yield event
                 if event.type == "exit":
                     return
-    except ResponseLost as lost:
-        raise ExecutionOutcomeUnknownError(f"the stream broke off ({lost.reason}); the command may still be running",
-                                           reason=lost.reason, request_id=lost.request_id) from None
-    raise ExecutionOutcomeUnknownError("the stream ended before the command did; it may still be running",
-                                       reason="stream_ended")
+        except ResponseLost as lost:
+            raise _broke_off(lost) from None
+        finally:
+            self.close()
+        raise ExecutionOutcomeUnknownError("the stream ended before the command did; it may still be running",
+                                           reason="stream_ended")
+
+    def close(self) -> None:
+        context, self._context = self._context, None
+        if context is not None:
+            try:
+                context.__exit__(None, None, None)
+            except ResponseLost:
+                pass  # already broken off: nothing left to release
+
+
+def _broke_off(lost: ResponseLost) -> ExecutionOutcomeUnknownError:
+    return ExecutionOutcomeUnknownError(f"the stream broke off ({lost.reason}); the command may still be running",
+                                        reason=lost.reason, request_id=getattr(lost, "request_id", None))
 
 
 def _event_of(line: str) -> CommandEvent | None:
@@ -660,11 +699,29 @@ def _path_param(path: "str | bytes") -> dict[str, str]:
 def _safe_name(entry: FileInfo, folder: str) -> str:
     """A listed entry's name, once it is certain to stay inside the folder being copied."""
     name = entry.name
-    if name in (".", "..") or "/" in name or "\x00" in name or (os.name == "nt" and ("\\" in name or ":" in name)):
+    if name in (".", "..") or "/" in name or "\x00" in name or (os.name == "nt" and not _fits_windows(name)):
         raise ProtocolError(f"the sandbox listed a name that is not safe to write here: {name!r}")
     if entry.path != folder.rstrip("/") + "/" + name:
         raise ProtocolError(f"the sandbox listed {entry.path!r} as inside {folder!r}")
     return name
+
+
+_WINDOWS_DEVICES = re.compile(r"(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|CONIN\$|CONOUT\$)(\..*)?", re.IGNORECASE)
+_WINDOWS_FORBIDDEN = set('<>:"|?*\\') | {chr(code) for code in range(32)}
+
+
+def _fits_windows(name: str) -> bool:
+    """Windows drops trailing dots and spaces (".. " is the parent), opens devices for CON, NUL, COM1..., and gives
+    meaning to : \\ and the rest: such a name could land elsewhere than it says."""
+    return not (name.endswith((".", " ")) or _WINDOWS_DEVICES.fullmatch(name) or set(name) & _WINDOWS_FORBIDDEN)
+
+
+def _inside(local: Path, name: str) -> Path:
+    """``local / name``, once it is certain to resolve inside ``local``: whatever the platform does with the name."""
+    target = local / name
+    if target.resolve().parent != local.resolve():
+        raise ProtocolError(f"the sandbox listed a name that would land outside the folder: {name!r}")
+    return target
 
 
 def _require_id(sandbox_id: str) -> None:

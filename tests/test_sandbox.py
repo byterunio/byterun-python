@@ -338,3 +338,54 @@ def test_an_answer_to_another_request_is_never_read_as_this_commands(harness, sa
 
     with pytest.raises(ExecutionOutcomeUnknownError):
         sandbox.commands.run("rm -rf build")
+
+
+# -- review round 2
+
+
+@pytest.mark.parametrize("name", [".. ", "...", "a.", "a ", "CON", "con.txt", "NUL.tar.gz", "COM1", "lpt9.log",
+                                  "a:b", "a\\b", "a<b", "a|b", "a?b", "a*b", 'a"b', "a\x01b"])
+def test_a_name_windows_would_read_differently_is_refused(name):
+    from byterun._sandbox import _fits_windows
+
+    assert not _fits_windows(name)
+
+
+@pytest.mark.parametrize("name", ["a.txt", "CONFIG", "console.log", ".hidden", "café.csv"])
+def test_ordinary_names_fit_windows(name):
+    from byterun._sandbox import _fits_windows
+
+    assert _fits_windows(name)
+
+
+def test_a_name_that_resolves_outside_the_folder_is_refused(tmp_path):
+    from byterun._sandbox import _inside
+
+    (tmp_path / "out").mkdir()
+    with pytest.raises(ProtocolError):
+        _inside(tmp_path / "out", "..")
+    assert _inside(tmp_path / "out", "a.txt") == tmp_path / "out" / "a.txt"
+
+
+def test_text_is_never_taken_for_a_local_file_name(harness, sandbox):
+    with pytest.raises(TypeError):
+        sandbox.files.write("/home/user/config", "secrets.env")
+
+    assert harness.api.count(f"PUT {FILES}") == 0
+
+
+def test_a_streamed_command_starts_at_once_and_a_refusal_is_raised_at_once(harness, sandbox):
+    harness.api.routes[COMMANDS] = json_response(409, {"error": "SANDBOX_NOT_RUNNING", "message": "paused",
+                                                       "status": "PAUSED"})
+
+    with pytest.raises(SandboxNotRunningError):
+        sandbox.commands.run("make", stream=True)  # never iterated
+
+
+def test_a_streamed_answer_to_another_request_is_refused(harness, sandbox):
+    body = json.dumps({"type": "exit", "exitCode": 0}).encode() + b"\n"
+    harness.api.routes[COMMANDS] = lambda request: httpx.Response(200, content=body,
+                                                                  headers={"X-Request-Id": "someone-else"})
+
+    with pytest.raises(ExecutionOutcomeUnknownError):
+        sandbox.commands.run("deploy", stream=True)
