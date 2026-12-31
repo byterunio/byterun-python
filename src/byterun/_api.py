@@ -57,10 +57,11 @@ class Api:
 
     @contextmanager
     def stream(self, method: str, path: str, *, key: str | None = None, timeout: float | None = None,
-               headers: dict[str, str] | None = None, params: dict | None = None) -> Iterator[httpx.Response]:
+               headers: dict[str, str] | None = None, params: dict | None = None,
+               json: dict | None = None) -> Iterator[httpx.Response]:
         """Like send(), with the body left unread. A failure while the caller reads it is ResponseLost too."""
-        with self._sending(), self._client.stream(method, path, params=params, headers=_authorized(key, headers),
-                                                  **_limit(timeout)) as response:
+        with self._sending(), self._client.stream(method, path, params=params, json=json,
+                                                  headers=_authorized(key, headers), **_limit(timeout)) as response:
             yield response
 
     @contextmanager

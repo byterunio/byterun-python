@@ -38,6 +38,8 @@ from byterun.errors import (
     RateLimitedError,
     ServiceError,
     ConnectionFailedError,
+    SandboxCapacityError,
+    SandboxNotRunningError,
 )
 
 __all__ = ["ByteRun", "Project", "ExecResult", "Output", "ExecError", "CancelResult"]
@@ -52,7 +54,9 @@ _SAFE_ATTEMPTS = 3
 _POLL_START, _POLL_MAX = 2.0, 10.0
 _MAX_SOURCE_BYTES = 16 * 1024 * 1024  # exec_file reads the whole file into memory; the server's own limit is far lower
 
-_CATALOG_CODES = ("flavor_not_found", "template_not_found")
+_CATALOG_CODES = ("flavor_not_found", "template_not_found", "SANDBOX_NOT_FOUND", "TEMPLATE_NOT_FOUND")
+# Sandbox answers that are a conflict with what is there; nothing changed (the code names which).
+_SANDBOX_CONFLICTS = ("SANDBOX_ENDED", "CONTEXT_BUSY", "FILE_EXISTS", "DIRECTORY_NOT_EMPTY")
 
 _DEAD_KEY = {"API_KEY_REVOKED": "revoked", "API_KEY_EXPIRED": "expired"}  # anything else is passed through
 
@@ -130,6 +134,11 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
         return AuthenticationError("ByteRun did not accept the credential (it answered with a redirect to sign-in)",
                                    reason="redirected", credential_source=response.extensions.get(_SOURCE_KEY), **common)
 
+    if status == 503 and code == "SANDBOX_CAPACITY":  # refused before anything was made or run
+        return SandboxCapacityError(message, retry_after_seconds=wait, **common)
+    if status == 409 and code == "SANDBOX_NOT_RUNNING":  # refused before the sandbox was reached
+        return SandboxNotRunningError(message, status=body.get("status") if isinstance(body.get("status"), str) else None,
+                                      hint=body.get("hint") if isinstance(body.get("hint"), str) else None, **common)
     if executing and (code == "KERNEL_NOT_READY" or body.get("dispatched") is False):
         # The backend says the code was never sent: a definite "did not run", unlike a plain 502.
         return ProjectNotRunningError(message, status="WAITING_FOR_KERNEL", **common)
@@ -159,6 +168,10 @@ def _error_from(response: httpx.Response, *, executing: bool = False) -> ByteRun
             message, reason=body.get("reason") if isinstance(body.get("reason"), str) else None,
             execution_id=body.get("executionId") if isinstance(body.get("executionId"), str) else None,
             final_status=body.get("status") if isinstance(body.get("status"), str) else None, **common)
+    if status == 409 and code in _SANDBOX_CONFLICTS:
+        return ConflictError(message, code=code, **common)
+    if status == 429 and code == "SANDBOX_LIMIT_REACHED":
+        return PlanLimitExceededError(message, reason=code, **common)
     if status == 409 and code == "DATA_GATEWAY_UNAVAILABLE":
         return InvalidRequestError(message, code=str(body.get("reason") or code), **common)
     if status == 429:
@@ -211,6 +224,13 @@ class ByteRun:
     def close(self) -> None:
         """Closes the HTTP connections. Stops nothing."""
         self._api.close()
+
+    @property
+    def sandbox(self) -> "Sandboxes":
+        """Sandboxes: ``client.sandbox.create(template=...)``, ``client.sandbox.get("sbx_...")``."""
+        from byterun._sandbox import Sandboxes
+
+        return Sandboxes(self)
 
     def whoami(self) -> "Identity":
         """What the key in use is: organization, permissions, projects, expiry, allowance. Asks every time."""
@@ -288,11 +308,11 @@ class ByteRun:
 
     @contextmanager
     def _stream(self, method: str, path: str, *, params: dict | None = None,
-                timeout: float | None = None) -> Iterator[httpx.Response]:
+                timeout: float | None = None, json: dict | None = None) -> Iterator[httpx.Response]:
         """One request whose body the caller reads, with its own request id."""
         request_id = str(uuid.uuid4())
         try:
-            with self._api.stream(method, path, key=self._key, params=params, timeout=timeout,
+            with self._api.stream(method, path, key=self._key, params=params, timeout=timeout, json=json,
                                   headers={"X-Request-Id": request_id}) as response:
                 response.extensions.update({_REQUEST_ID_KEY: request_id, _SOURCE_KEY: self.credential_source})
                 yield response

@@ -172,6 +172,28 @@ class ProjectStartTimeoutError(ProjectError):
         self.last_state = last_state
 
 
+class SandboxNotRunningError(ByteRunError):
+    """The sandbox is not RUNNING, so the call did not reach it. ``status`` is its state (``PAUSED``, ``CREATING``,
+    ``ENDED``...) and ``hint`` what to do; a paused sandbox is not resumed by a command: call ``resume()``."""
+
+    code = "SANDBOX_NOT_RUNNING"
+
+    def __init__(self, message: str = "", *, status: str | None = None, hint: str | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.status = status
+        self.hint = hint
+
+
+class SandboxCapacityError(ByteRunError):
+    """ByteRun has no room for another sandbox right now. Nothing was created; try again after ``retry_after_seconds``."""
+
+    code = "SANDBOX_CAPACITY"
+
+    def __init__(self, message: str = "", *, retry_after_seconds: float | None = None, **kw) -> None:
+        super().__init__(message, **kw)
+        self.retry_after_seconds = retry_after_seconds
+
+
 class ExecutionBusyError(ByteRunError):
     """Another run is in progress in this project. The code did not run."""
 
