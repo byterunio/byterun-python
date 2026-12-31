@@ -208,6 +208,7 @@ class ByteRun:
     def __init__(self, api_key: str | None = None, *, base_url: str | None = None, runtime: Runtime | None = None) -> None:
         resolved = _auth.resolve(api_key, base_url)
         self._key = resolved.api_key
+        self._api_url = resolved.api_url
         self.credential_source = resolved.source
         self._runtime = runtime or Runtime()
         self._api = Api(resolved.api_url, self._runtime)

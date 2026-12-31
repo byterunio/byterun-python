@@ -1,0 +1,166 @@
+"""sandbox.pty() and `byterun sandbox connect`, over a fake WebSocket."""
+
+import importlib.util
+import json
+import queue
+
+import pytest
+
+from byterun import ByteRun
+from byterun._connect import Console, connect
+from byterun._terminal import Closed
+from byterun.errors import AuthenticationError, ConfigurationError, ServiceError
+
+from conftest import KEY, json_response
+
+SBX = "sbx_" + "a" * 26
+RECORD = {"id": SBX, "status": "RUNNING", "template": "base", "size": "small"}
+
+
+class FakeSocket:
+    """Answers recv() from a script: bytes, text, or a Closed to raise."""
+
+    def __init__(self, *script):
+        self.script = list(script)
+        self.sent = []
+        self.closed = False
+
+    def send(self, message):
+        self.sent.append(message)
+
+    def recv(self, timeout=None):
+        item = self.script.pop(0) if self.script else Closed(1000)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def opened(harness):
+    calls = []
+
+    def open_with(socket):
+        def connect_fake(url, headers):
+            calls.append((url, headers))
+            return socket
+        harness.runtime.websocket_connect = connect_fake
+        return calls
+
+    harness.api.routes[f"GET /api/sandboxes/{SBX}"] = json_response(200, RECORD)
+    return open_with
+
+
+@pytest.fixture
+def sandbox(harness):
+    harness.api.routes[f"GET /api/sandboxes/{SBX}"] = json_response(200, RECORD)
+    with ByteRun(api_key=KEY, runtime=harness.runtime) as client:
+        yield client.sandbox.get(SBX)
+
+
+def test_a_terminal_opens_over_wss_with_the_key_and_no_origin(opened, sandbox):
+    calls = opened(FakeSocket())
+
+    with sandbox.pty(cols=80, rows=24):
+        pass
+
+    url, headers = calls[0]
+    assert url == f"wss://api.byterun.io/api/sandboxes/{SBX}/pty?cols=80&rows=24"
+    assert headers["Authorization"] == f"Bearer {KEY}" and "Origin" not in headers
+    with pytest.raises(ValueError):
+        sandbox.pty(cols=0)
+
+
+def test_output_flows_until_the_shell_exits_and_its_code_is_kept(opened, sandbox):
+    socket = FakeSocket(b"hello ", "not the protocol", b"world", json.dumps({"exit": {"exitCode": 3}}), Closed(1000))
+    opened(socket)
+
+    with sandbox.pty() as term:
+        term.send("ls\n")
+        term.resize(100, 30)
+        output = b"".join(term)
+
+    assert output == b"hello world" and term.exit_code == 3
+    assert socket.sent == [b"ls\n", json.dumps({"resize": {"cols": 100, "rows": 30}})]
+    assert socket.closed
+
+
+def test_byterun_ending_the_terminal_for_a_reason_is_that_error(opened, sandbox):
+    opened(FakeSocket(b"x", Closed(4401, json.dumps({"error": "API_KEY_REVOKED"}))))
+
+    with sandbox.pty() as term, pytest.raises(AuthenticationError) as revoked:
+        list(term)
+
+    assert revoked.value.reason == "revoked"
+
+
+def test_access_that_could_not_be_checked_is_a_service_error(opened, sandbox):
+    opened(FakeSocket(Closed(1011, '{"error":"ACCESS_UNCHECKED"}')))
+
+    with sandbox.pty() as term, pytest.raises(ServiceError):
+        term.recv()
+
+
+@pytest.mark.skipif(importlib.util.find_spec("websockets") is not None, reason="websockets is installed here")
+def test_without_the_terminal_extra_the_error_says_how_to_get_it(harness, sandbox):
+    harness.runtime.websocket_connect = None
+
+    with pytest.raises(ConfigurationError, match=r"byterun\[terminal\]"):
+        sandbox.pty()
+
+
+class FakeConsole(Console):
+    def __init__(self, keys):
+        self.keys = queue.Queue()
+        for key in keys:
+            self.keys.put(key)
+        self.written = []
+        self.raw_entered = False
+
+    def interactive(self):
+        return True
+
+    def size(self):
+        return 90, 20
+
+    def read(self):
+        return self.keys.get()
+
+    def write(self, data):
+        self.written.append(data)
+
+    def raw(self):
+        console = self
+
+        class Raw:
+            def __enter__(self):
+                console.raw_entered = True
+
+            def __exit__(self, *exc):
+                return False
+
+        return Raw()
+
+
+def test_connect_joins_this_terminal_to_the_shell_and_returns_its_exit_code(harness, opened):
+    socket = FakeSocket(b"$ ", json.dumps({"exit": {"exitCode": 7}}), Closed(1000))
+    calls = opened(socket)
+    console = FakeConsole([b""])
+
+    code = connect(harness.runtime, SBX, console=console,
+                   client_factory=lambda runtime: ByteRun(api_key=KEY, runtime=runtime))
+
+    assert code == 7
+    assert console.written == [b"$ "] and console.raw_entered
+    assert calls[0][0].endswith("cols=90&rows=20")
+    assert f"connected to {SBX}" in harness.console.text
+
+
+def test_connect_refuses_without_an_interactive_terminal(harness):
+    class Piped(FakeConsole):
+        def interactive(self):
+            return False
+
+    assert connect(harness.runtime, SBX, console=Piped([])) == 2

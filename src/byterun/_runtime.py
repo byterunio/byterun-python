@@ -72,6 +72,8 @@ class Runtime:
     stdout: TextIO = field(default_factory=lambda: sys.stdout)
     stderr: TextIO = field(default_factory=lambda: sys.stderr)
     interruptible: Callable[[Callable[[], T]], T] = field(default_factory=_interruptible_for_this_platform)  # for calls that wait long
+    # Opens a WebSocket (url, headers) -> connection; None means the optional ``websockets`` package (byterun[terminal]).
+    websocket_connect: Callable[[str, dict], object] | None = None
 
     def say(self, text: str = "") -> None:
         print(text, file=self.stdout, flush=True)

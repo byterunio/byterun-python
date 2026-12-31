@@ -1,0 +1,142 @@
+"""``byterun sandbox connect <id>``: this terminal, in raw mode, joined to a sandbox's shell until the shell ends."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import threading
+from contextlib import contextmanager
+from typing import Callable, Iterator
+
+from byterun._runtime import Runtime
+
+_RESIZE_CHECK = 0.5  # seconds between looks at this terminal's size
+_READ = 4096
+
+
+class Console:
+    """This machine's terminal: raw keystrokes in, the sandbox's output out."""
+
+    def interactive(self) -> bool:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+
+    def size(self) -> "tuple[int, int]":
+        size = shutil.get_terminal_size((120, 32))
+        return max(1, min(size.columns, 1000)), max(1, min(size.lines, 1000))
+
+    def read(self) -> bytes:
+        """Blocks for the next keystrokes; b"" at end of input."""
+        raise NotImplementedError
+
+    def write(self, data: bytes) -> None:
+        out = sys.stdout.buffer
+        out.write(data)
+        out.flush()
+
+    @contextmanager
+    def raw(self) -> Iterator[None]:
+        yield
+
+
+class _PosixConsole(Console):
+    def read(self) -> bytes:
+        return os.read(sys.stdin.fileno(), _READ)
+
+    @contextmanager
+    def raw(self) -> Iterator[None]:
+        import termios
+        import tty
+
+        fd = sys.stdin.fileno()
+        saved = termios.tcgetattr(fd)
+        tty.setraw(fd)  # Ctrl+C, Ctrl+Z and the rest go to the sandbox's shell, as keystrokes
+        try:
+            yield
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+
+
+class _WindowsConsole(Console):
+    _VT_INPUT, _VT_OUTPUT = 0x0200, 0x0004
+    _LINE, _ECHO, _PROCESSED = 0x0002, 0x0004, 0x0001
+
+    def read(self) -> bytes:
+        return sys.stdin.buffer.raw.read(_READ) or b""
+
+    @contextmanager
+    def raw(self) -> Iterator[None]:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.windll.kernel32
+        stdin, stdout = kernel.GetStdHandle(-10), kernel.GetStdHandle(-11)
+        saved_in, saved_out = wintypes.DWORD(), wintypes.DWORD()
+        kernel.GetConsoleMode(stdin, ctypes.byref(saved_in))
+        kernel.GetConsoleMode(stdout, ctypes.byref(saved_out))
+        # Keys arrive as the escape sequences a Linux shell expects; Ctrl+C is a keystroke, not a signal here.
+        kernel.SetConsoleMode(stdin, (saved_in.value | self._VT_INPUT) & ~(self._LINE | self._ECHO | self._PROCESSED))
+        kernel.SetConsoleMode(stdout, saved_out.value | self._VT_OUTPUT)
+        try:
+            yield
+        finally:
+            kernel.SetConsoleMode(stdin, saved_in.value)
+            kernel.SetConsoleMode(stdout, saved_out.value)
+
+
+def this_console() -> Console:
+    return _WindowsConsole() if sys.platform == "win32" else _PosixConsole()
+
+
+def connect(runtime: Runtime, sandbox_id: str, *, console: Console | None = None,
+            client_factory: Callable[[Runtime], object] | None = None) -> int:
+    """Joins this terminal to the sandbox's shell. Returns the shell's exit code."""
+    from byterun._client import ByteRun
+
+    console = console or this_console()
+    if not console.interactive():
+        runtime.warn("byterun sandbox connect needs an interactive terminal")
+        return 2
+    with (client_factory or (lambda r: ByteRun(runtime=r)))(runtime) as client:
+        sandbox = client.sandbox.get(sandbox_id)
+        cols, rows = console.size()
+        with sandbox.pty(cols=cols, rows=rows) as terminal:
+            runtime.warn(f"connected to {sandbox.id}; exit the shell to leave")
+            with console.raw():
+                _relay(terminal, console, runtime)
+            return terminal.exit_code if terminal.exit_code is not None else 0
+
+
+def _relay(terminal, console: Console, runtime: Runtime) -> None:
+    """Output is written here, on the calling thread, until the terminal ends; keystrokes and size changes go the
+    other way from two helper threads, which stop with the process (they block on reads that cannot be cancelled)."""
+    ended = threading.Event()
+
+    def keystrokes() -> None:
+        while not ended.is_set():
+            data = console.read()
+            if not data:
+                break
+            try:
+                terminal.send(data)
+            except Exception:  # the terminal ended meanwhile; the output side says why
+                break
+
+    def sizes() -> None:
+        last = console.size()
+        while not ended.wait(_RESIZE_CHECK):
+            now = console.size()
+            if now != last:
+                last = now
+                try:
+                    terminal.resize(*now)
+                except Exception:
+                    break
+
+    for work in (keystrokes, sizes):
+        threading.Thread(target=work, name=f"byterun-{work.__name__}", daemon=True).start()
+    try:
+        for piece in terminal:
+            console.write(piece)
+    finally:
+        ended.set()

@@ -24,6 +24,11 @@ def _parser() -> argparse.ArgumentParser:
     logout = commands.add_parser("logout", help="revoke this machine's key and delete the saved credentials")
     logout.add_argument("--local-only", action="store_true", help="only delete the file; the key stays valid")
     commands.add_parser("status", aliases=["whoami"], help="show which key is used, what it may do and when it expires")
+
+    sandbox = commands.add_parser("sandbox", help="work with sandboxes")
+    sandbox_commands = sandbox.add_subparsers(dest="sandbox_command", metavar="<command>", required=True)
+    connect = sandbox_commands.add_parser("connect", help="open a shell in a sandbox, in this terminal")
+    connect.add_argument("sandbox_id", metavar="SANDBOX_ID", help="the sandbox's id, sbx_...")
     return parser
 
 
@@ -42,6 +47,10 @@ def main(argv: list[str] | None = None, runtime: Runtime | None = None) -> int:
             return _login.login(runtime, force=args.force, open_browser=not args.no_browser)
         if args.command == "logout":
             return _login.logout(runtime, local_only=args.local_only)
+        if args.command == "sandbox":
+            from byterun._connect import connect
+
+            return connect(runtime, args.sandbox_id)
         return _status.status(runtime)
     except ByteRunError as error:
         runtime.warn(f"error: {error}")

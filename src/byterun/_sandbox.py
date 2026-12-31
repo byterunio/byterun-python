@@ -21,6 +21,7 @@ from byterun.errors import ConflictError, ExecutionOutcomeUnknownError, InvalidR
 
 if TYPE_CHECKING:
     from byterun._client import ByteRun, Project
+    from byterun._terminal import Terminal
 
 __all__ = ["Sandbox", "SandboxEvent", "CommandResult", "CommandEvent", "Process", "ProcessOutput", "PythonResult",
            "PythonError", "FileInfo"]
@@ -309,6 +310,13 @@ class Sandbox:
     @property
     def _path(self) -> str:
         return f"/api/sandboxes/{self.id}"
+
+    def pty(self, cols: int = 120, rows: int = 32) -> "Terminal":
+        """Opens an interactive terminal: ``with sandbox.pty() as term: term.send("ls\\n"); print(term.recv())``.
+        Needs ``pip install 'byterun[terminal]'``. An open terminal keeps the sandbox awake until its lifetime ends."""
+        from byterun._terminal import open_terminal
+
+        return open_terminal(self._client, self.id, cols, rows)
 
     def refresh(self) -> "Sandbox":
         self._apply(self._client._call("GET", self._path, safe=True))
