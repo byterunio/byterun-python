@@ -54,11 +54,21 @@ class Terminal:
 
     def send(self, data: "bytes | str") -> None:
         """Keystrokes or a paste; text is sent as UTF-8."""
-        self._connection.send(data.encode("utf-8") if isinstance(data, str) else bytes(data))
+        self._send(data.encode("utf-8") if isinstance(data, str) else bytes(data))
 
     def resize(self, cols: int, rows: int) -> None:
         _check_size(cols, rows)
-        self._connection.send(json.dumps({"resize": {"cols": cols, "rows": rows}}))
+        self._send(json.dumps({"resize": {"cols": cols, "rows": rows}}))
+
+    def _send(self, message: "bytes | str") -> None:
+        if self._ended:
+            raise ConnectionFailedError("the terminal has ended")
+        try:
+            self._connection.send(message)
+        except Closed as closed:
+            self._ended = True
+            _raise_for_close(closed.code, closed.reason)
+            raise ConnectionFailedError("the terminal has ended") from None
 
     def recv(self, timeout: float | None = None) -> bytes | None:
         """The next piece of output; None once the terminal has ended. Raises TimeoutError if ``timeout`` passes, and a
@@ -103,7 +113,8 @@ def _terminal_url(api_url: str, sandbox_id: str, cols: int, rows: int) -> str:
     scheme = {"https": "wss", "http": "ws"}.get(parts.scheme)
     if scheme is None:
         raise ConfigurationError(f"cannot open a terminal over {parts.scheme}://")
-    return urlunsplit((scheme, parts.netloc, f"/api/sandboxes/{sandbox_id}/pty", f"cols={cols}&rows={rows}", ""))
+    path = parts.path.rstrip("/") + f"/api/sandboxes/{sandbox_id}/pty"  # under a path prefix, as REST calls are
+    return urlunsplit((scheme, parts.netloc, path, f"cols={cols}&rows={rows}", ""))
 
 
 def _websockets_connect(url: str, headers: dict) -> Any:
@@ -157,9 +168,12 @@ def _closed_of(closed: Any) -> Closed:
 
 
 def _raise_for_close(code: int | None, reason: str) -> None:
-    """A close of 4000 + status is ByteRun's refusal; anything else is the terminal ending."""
-    if code is None or code == 1000:
+    """Only a normal close (1000) is the terminal ending; 4000 + status is ByteRun's refusal; anything else is a
+    failure, never mistaken for a clean end."""
+    if code == 1000:
         return
+    if code is None or code == 1006:
+        raise ConnectionFailedError("the connection to the terminal was lost")
     if 4000 <= code < 5000:
         from byterun._client import _error_from
 
@@ -173,8 +187,13 @@ def _raise_for_close(code: int | None, reason: str) -> None:
         raise _error_from(httpx.Response(code - 4000, json=body))
     if code == 1011:
         raise ServiceError(f"ByteRun ended the terminal ({reason or 'server error'})")
-    if code == 1008:
+    if code in (1008, 1002, 1003, 1007):
         raise ProtocolError("ByteRun ended the terminal: a message was not the terminal protocol")
+    if code == 1009:
+        raise ProtocolError("the terminal sent a message larger than 1 MiB")
+    if code == 1001:
+        raise ServiceError("ByteRun closed the terminal (it is restarting); connect again")
+    raise ConnectionFailedError(f"the terminal closed unexpectedly (code {code})")
 
 
 def _check_size(cols: int, rows: int) -> None:

@@ -61,8 +61,21 @@ class _WindowsConsole(Console):
     _VT_INPUT, _VT_OUTPUT = 0x0200, 0x0004
     _LINE, _ECHO, _PROCESSED = 0x0002, 0x0004, 0x0001
 
+    def __init__(self) -> None:
+        import codecs
+
+        # A UTF-8 character may be split between two pieces of output; the console converts each write on its own.
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
     def read(self) -> bytes:
-        return sys.stdin.buffer.raw.read(_READ) or b""
+        # The console reads a leading Ctrl+Z as end of input and answers b"": here it is the keystroke (suspend).
+        return sys.stdin.buffer.raw.read(_READ) or b"\x1a"
+
+    def write(self, data: bytes) -> None:
+        text = self._decoder.decode(data)
+        if text:
+            sys.stdout.write(text)
+            sys.stdout.flush()
 
     @contextmanager
     def raw(self) -> Iterator[None]:
@@ -104,7 +117,10 @@ def connect(runtime: Runtime, sandbox_id: str, *, console: Console | None = None
             runtime.warn(f"connected to {sandbox.id}; exit the shell to leave")
             with console.raw():
                 _relay(terminal, console, runtime)
-            return terminal.exit_code if terminal.exit_code is not None else 0
+            if terminal.exit_code is None:
+                runtime.warn("the terminal ended without the shell's exit code")
+                return 1
+            return terminal.exit_code
 
 
 def _relay(terminal, console: Console, runtime: Runtime) -> None:

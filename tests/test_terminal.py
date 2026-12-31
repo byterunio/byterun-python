@@ -9,7 +9,7 @@ import pytest
 from byterun import ByteRun
 from byterun._connect import Console, connect
 from byterun._terminal import Closed
-from byterun.errors import AuthenticationError, ConfigurationError, ServiceError
+from byterun.errors import AuthenticationError, ConfigurationError, ConnectionFailedError, ServiceError
 
 from conftest import KEY, json_response
 
@@ -164,3 +164,60 @@ def test_connect_refuses_without_an_interactive_terminal(harness):
             return False
 
     assert connect(harness.runtime, SBX, console=Piped([])) == 2
+
+
+# -- review round 1
+
+
+@pytest.mark.parametrize("closed, error", [
+    (Closed(None), "ConnectionFailedError"), (Closed(1006), "ConnectionFailedError"),
+    (Closed(1009), "ProtocolError"), (Closed(1001), "ServiceError"), (Closed(1013), "ConnectionFailedError"),
+])
+def test_a_close_that_is_not_a_normal_end_is_never_read_as_one(opened, sandbox, closed, error):
+    opened(FakeSocket(b"x", closed))
+
+    with sandbox.pty() as term, pytest.raises(Exception) as failed:
+        list(term)
+
+    assert type(failed.value).__name__ == error
+
+
+def test_a_path_prefix_in_the_api_url_is_kept():
+    from byterun._terminal import _terminal_url
+
+    assert _terminal_url("https://gw.example.com/byterun/", SBX, 80, 24) == \
+        f"wss://gw.example.com/byterun/api/sandboxes/{SBX}/pty?cols=80&rows=24"
+
+
+def test_sending_to_an_ended_terminal_is_a_byterun_error(opened, sandbox):
+    class Gone(FakeSocket):
+        def send(self, message):
+            raise Closed(1000)
+
+    opened(Gone())
+
+    with sandbox.pty() as term:
+        with pytest.raises(ConnectionFailedError):
+            term.send("ls\n")
+        with pytest.raises(ConnectionFailedError):
+            term.resize(80, 24)
+
+
+def test_connect_without_an_exit_code_is_not_a_success(harness, opened):
+    opened(FakeSocket(b"$ ", Closed(1000)))
+
+    code = connect(harness.runtime, SBX, console=FakeConsole([b""]),
+                   client_factory=lambda runtime: ByteRun(api_key=KEY, runtime=runtime))
+
+    assert code == 1
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="the Windows console")
+def test_on_windows_a_character_split_between_pieces_is_written_whole(monkeypatch, capsys):
+    from byterun._connect import _WindowsConsole
+
+    console = _WindowsConsole()
+    console.write("caf".encode() + "é".encode()[:1])
+    console.write("é".encode()[1:])
+
+    assert capsys.readouterr().out == "café"
