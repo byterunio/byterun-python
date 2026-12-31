@@ -282,3 +282,59 @@ def test_a_download_never_overwrites_unasked_and_never_leaves_half_a_file(harnes
 
     assert target.read_bytes() == b"mine"
     assert not list(tmp_path.glob(".byterun-*"))
+
+
+# -- review round 1
+
+
+def test_a_project_name_that_does_not_exist_is_never_created(harness, client):
+    harness.api.routes[f"GET /api/projects/{PID}/sandboxes"] = json_response(200, {"sandboxes": []})
+
+    client.sandbox.list("etl")
+
+    assert harness.api.body_for(RESOLVE)[0]["create"] is False
+
+
+def test_a_lost_answer_to_a_create_is_an_unknown_outcome_not_a_plain_failure(harness, client):
+    harness.api.routes[CREATE] = httpx.ReadTimeout("slow")
+
+    with pytest.raises(ExecutionOutcomeUnknownError):
+        client.sandbox.create("base", project="etl")
+
+    assert harness.api.count(CREATE) == 1
+
+
+def test_a_kill_is_sent_once(harness, sandbox):
+    kill = f"POST /api/sandboxes/{SBX}/processes/7/kill"
+    harness.api.routes[kill] = httpx.ReadTimeout("slow")
+
+    with pytest.raises(ServiceError):
+        sandbox.commands.kill(7)
+
+    assert harness.api.count(kill) == 1
+
+
+def test_an_error_answer_that_breaks_off_is_still_a_byterun_error(harness, sandbox):
+    class Broken(httpx.SyncByteStream):
+        def __iter__(self):
+            raise httpx.ReadError("reset")
+
+    harness.api.routes[f"GET {FILES}"] = lambda request: httpx.Response(404, stream=Broken())
+
+    with pytest.raises(ServiceError):
+        sandbox.files.read("/home/user/a.txt")
+
+
+def test_an_event_kind_newer_than_this_sdk_is_skipped(harness, sandbox):
+    harness.api.routes[COMMANDS] = ndjson({"type": "progress", "pct": 50}, {"type": "exit", "exitCode": 0})
+
+    events = list(sandbox.commands.run("x", stream=True))
+
+    assert [e.type for e in events] == ["exit"]
+
+
+def test_an_answer_to_another_request_is_never_read_as_this_commands(harness, sandbox):
+    harness.api.routes[COMMANDS] = json_response(200, {"exitCode": 0}, headers={"X-Request-Id": "someone-else"})
+
+    with pytest.raises(ExecutionOutcomeUnknownError):
+        sandbox.commands.run("rm -rf build")

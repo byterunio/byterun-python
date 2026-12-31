@@ -235,7 +235,8 @@ class Sandboxes:
         given: ByteRun refuses them until it offers them, so they are never dropped silently. With ``wait`` the call
         returns once the sandbox is RUNNING, or after a minute with it still CREATING.
 
-        A lost answer is not retried: a repeat could make a second sandbox. Then list the project's sandboxes.
+        A lost answer is not retried, since a repeat could make a second sandbox: it raises ExecutionOutcomeUnknownError,
+        and ``list()`` shows whether the sandbox was made.
         """
         if not isinstance(template, str) or not template.strip():
             raise ValueError("template must be a non-empty string")
@@ -246,7 +247,8 @@ class Sandboxes:
             if value is not None:
                 body[name] = value
         response = _ask(self._client, "POST", f"/api/projects/{project_id}/sandboxes", json=body,
-                        params={"wait": "true"} if wait else None, timeout=_CREATE_WAIT + _GRACE, ok=(201,))
+                        params={"wait": "true"} if wait else None, timeout=_CREATE_WAIT + _GRACE, ok=(201,),
+                        executing=True)
         return Sandbox(self._client, _record(response))
 
     def get(self, sandbox_id: str) -> "Sandbox":
@@ -266,7 +268,7 @@ class Sandboxes:
 
     def _project_id(self, project: "str | Project | None") -> str:
         if project is None or isinstance(project, str):
-            return self._client.project(project).id
+            return self._client.project(project, create=False).id  # a mistyped name must not make a project
         return project.id
 
 
@@ -389,9 +391,10 @@ class Commands:
                              _int(record, "droppedBytes") or 0)
 
     def kill(self, pid: int) -> None:
-        """Ends a background process and everything it started."""
+        """Ends a background process and everything it started. Not repeated after a lost answer: a second kill of a
+        process the first one ended would read as a failure; ``output(pid)`` shows whether it still runs."""
         _ask(self._sandbox._client, "POST", f"{self._sandbox._path}/processes/{_pid(pid)}/kill", json={},
-             timeout=_QUICK, safe=True)
+             timeout=_QUICK)
 
 
 class PythonCells:
@@ -549,9 +552,13 @@ class _download:
         except ResponseLost as lost:
             raise ServiceError(f"no answer from ByteRun ({lost.reason})", request_id=lost.request_id) from None
         if response.status_code != 200:
-            response.read()
-            self._stream.__exit__(None, None, None)
             from byterun._client import _error_from
+            try:
+                response.read()
+            except httpx.HTTPError:
+                self.__exit__(None, None, None)
+                raise ServiceError("no answer from ByteRun (connection_lost)") from None
+            self.__exit__(None, None, None)
             raise _error_from(response)
         declared = response.headers.get("X-File-Size") or response.headers.get("Content-Length")
         if declared is None or not declared.isdigit():
@@ -577,12 +584,12 @@ def _ask(client: "ByteRun", method: str, path: str, *, json: dict | None = None,
     for attempt in (1, 2) if safe else (1,):
         try:
             response = client._once(method, path, json=json, params=params, content=content, headers=headers,
-                                    timeout=timeout)
+                                    timeout=timeout, executing=executing)  # executing: another request's answer is refused
         except ResponseLost as lost:
             if safe and attempt == 1:
                 continue
             if executing:
-                raise ExecutionOutcomeUnknownError(f"no answer from ByteRun ({lost.reason}); it may or may not have run",
+                raise ExecutionOutcomeUnknownError(f"no answer from ByteRun ({lost.reason}); it may or may not have happened",
                                                    reason=lost.reason, request_id=lost.request_id) from None
             raise ServiceError(f"no answer from ByteRun ({lost.reason})", request_id=lost.request_id) from None
         if safe and attempt == 1 and response.status_code in (502, 503, 504):
@@ -639,7 +646,7 @@ def _event_of(line: str) -> CommandEvent | None:
     if kind == "exit":
         return CommandEvent("exit", exit_code=_int(record, "exitCode"), signal=_str(record, "signal"),
                             timed_out=record.get("timedOut") is True)
-    raise ProtocolError("ByteRun streamed an event of a kind it should not have")
+    return None  # a kind newer than this SDK: skipped, so the command is still followed to its exit
 
 
 def _path_param(path: "str | bytes") -> dict[str, str]:
