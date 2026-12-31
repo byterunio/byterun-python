@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from typing import Callable, Iterator
 
 from byterun._runtime import Runtime
+from byterun.errors import ConfigurationError
 
 _RESIZE_CHECK = 0.5  # seconds between looks at this terminal's size
 _READ = 4096
@@ -58,7 +59,7 @@ class _PosixConsole(Console):
 
 
 class _WindowsConsole(Console):
-    _VT_INPUT, _VT_OUTPUT = 0x0200, 0x0004
+    _VT_INPUT, _VT_OUTPUT, _NO_AUTO_RETURN = 0x0200, 0x0004, 0x0008
     _LINE, _ECHO, _PROCESSED = 0x0002, 0x0004, 0x0001
 
     def __init__(self) -> None:
@@ -73,23 +74,34 @@ class _WindowsConsole(Console):
 
     def write(self, data: bytes) -> None:
         text = self._decoder.decode(data)
-        if text:
-            sys.stdout.write(text)
-            sys.stdout.flush()
+        if text:  # whole characters, as bytes: the text layer would turn each \n into \r\n
+            out = sys.stdout.buffer
+            out.write(text.encode("utf-8"))
+            out.flush()
 
     @contextmanager
     def raw(self) -> Iterator[None]:
         import ctypes
         from ctypes import wintypes
 
-        kernel = ctypes.windll.kernel32
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetStdHandle.restype = wintypes.HANDLE
         stdin, stdout = kernel.GetStdHandle(-10), kernel.GetStdHandle(-11)
         saved_in, saved_out = wintypes.DWORD(), wintypes.DWORD()
-        kernel.GetConsoleMode(stdin, ctypes.byref(saved_in))
-        kernel.GetConsoleMode(stdout, ctypes.byref(saved_out))
+        if not (kernel.GetConsoleMode(stdin, ctypes.byref(saved_in))
+                and kernel.GetConsoleMode(stdout, ctypes.byref(saved_out))):
+            raise ConfigurationError("byterun sandbox connect needs a Windows console")
         # Keys arrive as the escape sequences a Linux shell expects; Ctrl+C is a keystroke, not a signal here.
-        kernel.SetConsoleMode(stdin, (saved_in.value | self._VT_INPUT) & ~(self._LINE | self._ECHO | self._PROCESSED))
-        kernel.SetConsoleMode(stdout, saved_out.value | self._VT_OUTPUT)
+        # Output is passed as it is: a bare \n moves down a line and keeps the column, as on Linux.
+        raw_in = (saved_in.value | self._VT_INPUT) & ~(self._LINE | self._ECHO | self._PROCESSED)
+        raw_out = saved_out.value | self._VT_OUTPUT | self._NO_AUTO_RETURN
+        if not kernel.SetConsoleMode(stdin, raw_in):
+            raise ConfigurationError("this console cannot pass keys through to a terminal: use Windows Terminal, or "
+                                     "Windows 10 version 1809 or later")
+        if not kernel.SetConsoleMode(stdout, raw_out):
+            kernel.SetConsoleMode(stdin, saved_in.value)
+            raise ConfigurationError("this console cannot show a terminal: use Windows Terminal, or Windows 10 "
+                                     "version 1809 or later")
         try:
             yield
         finally:
@@ -111,7 +123,11 @@ def connect(runtime: Runtime, sandbox_id: str, *, console: Console | None = None
         runtime.warn("byterun sandbox connect needs an interactive terminal")
         return 2
     with (client_factory or (lambda r: ByteRun(runtime=r)))(runtime) as client:
-        sandbox = client.sandbox.get(sandbox_id)
+        try:
+            sandbox = client.sandbox.get(sandbox_id)
+        except ValueError as malformed:  # an id that is not a sandbox id
+            runtime.warn(f"error: {malformed}")
+            return 2
         cols, rows = console.size()
         with sandbox.pty(cols=cols, rows=rows) as terminal:
             runtime.warn(f"connected to {sandbox.id}; exit the shell to leave")

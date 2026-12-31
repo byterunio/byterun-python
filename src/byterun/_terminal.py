@@ -66,7 +66,7 @@ class Terminal:
         try:
             self._connection.send(message)
         except Closed as closed:
-            self._ended = True
+            # The output side is left to read the close itself: it alone tells the caller why the terminal ended.
             _raise_for_close(closed.code, closed.reason)
             raise ConnectionFailedError("the terminal has ended") from None
 

@@ -9,7 +9,7 @@ import pytest
 from byterun import ByteRun
 from byterun._connect import Console, connect
 from byterun._terminal import Closed
-from byterun.errors import AuthenticationError, ConfigurationError, ConnectionFailedError, ServiceError
+from byterun.errors import AuthenticationError, ByteRunError, ConfigurationError, ConnectionFailedError, ServiceError
 
 from conftest import KEY, json_response
 
@@ -213,11 +213,46 @@ def test_connect_without_an_exit_code_is_not_a_success(harness, opened):
 
 
 @pytest.mark.skipif(__import__("sys").platform != "win32", reason="the Windows console")
-def test_on_windows_a_character_split_between_pieces_is_written_whole(monkeypatch, capsys):
+def test_on_windows_a_character_split_between_pieces_is_written_whole(capsysbinary):
     from byterun._connect import _WindowsConsole
 
     console = _WindowsConsole()
     console.write("caf".encode() + "é".encode()[:1])
     console.write("é".encode()[1:])
 
-    assert capsys.readouterr().out == "café"
+    assert capsysbinary.readouterr().out == "café".encode()
+
+
+# -- review round 2
+
+
+def test_a_send_that_meets_the_close_leaves_the_reason_to_the_output_side(opened, sandbox):
+    class ClosedUnderfoot(FakeSocket):
+        def send(self, message):
+            raise Closed(4403, json.dumps({"error": "SANDBOX_ACCESS_DENIED"}))
+
+    opened(ClosedUnderfoot(Closed(4403, json.dumps({"error": "SANDBOX_ACCESS_DENIED"}))))
+
+    with sandbox.pty() as term:
+        with pytest.raises(ByteRunError):
+            term.send("ls\n")
+        with pytest.raises(ByteRunError) as why:
+            term.recv()  # still reads the close, rather than a quiet None
+
+    assert why.value.status_code == 403
+
+
+def test_connect_with_an_id_that_is_not_a_sandbox_id_is_an_error_line(harness):
+    code = connect(harness.runtime, "sbx_123", console=FakeConsole([]),
+                   client_factory=lambda runtime: ByteRun(api_key=KEY, runtime=runtime))
+
+    assert code == 2 and "error:" in harness.console.text
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="the Windows console")
+def test_on_windows_output_newlines_are_passed_as_they_are(capsysbinary):
+    from byterun._connect import _WindowsConsole
+
+    _WindowsConsole().write(b"a\nb")
+
+    assert capsysbinary.readouterr().out == b"a\nb"
