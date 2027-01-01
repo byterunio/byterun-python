@@ -20,7 +20,10 @@ def test_installed_metadata():
     assert meta["Version"] == EXPECTED_VERSION
     assert meta["Requires-Python"] == ">=3.10"
     assert meta["License-Expression"] == "Apache-2.0"
-    assert metadata.requires("byterun") == ["httpx<1,>=0.27"]  # the only runtime dependency
+    requires = metadata.requires("byterun")
+    assert [r for r in requires if "extra ==" not in r] == ["httpx<1,>=0.27"]  # the only runtime dependency
+    extras = [r.replace('"', "'") for r in requires if "extra ==" in r]  # builders differ in the quote they write
+    assert extras == ["websockets<18,>=15; extra == 'terminal'"]
     assert any(e.name == "byterun" and e.value == "byterun.cli:run" for e in metadata.entry_points(group="console_scripts"))
     urls = meta.get_all("Project-URL")
     assert any(u.startswith("Homepage, https://byterun.io/") for u in urls)
